@@ -492,8 +492,55 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_send_data(GHTTP_H2Conn * conn,
 /** How many octets of DATA could be sent now on the stream: the smaller of its window and the connection's. */
 GHTTP_API size_t ghttp_h2_conn_send_window(const GHTTP_H2Conn * conn, uint32_t stream_id);
 
-/** Return @p n octets of receive credit (manual flow control). */
+/**
+ * Return @p n octets of receive credit for a stream's data, to the connection
+ * and to the stream together (manual flow control). The same as
+ * ghttp_h2_conn_consume_connection() and ghttp_h2_conn_consume_stream() with
+ * the same @p n, in one call.
+ *
+ * Credit is sent as WINDOW_UPDATE frames batched until at least half the
+ * window is owed (no credit is sent for a stream the peer has ended, which
+ * can carry no more DATA).
+ *
+ * @return GHTTP_OK, also for a stream that is no longer active (its
+ *   connection credit was returned when it closed). GHTTP_ERR_INVALID for a
+ *   NULL connection, or when @p n is more than the octets of the stream's DATA
+ *   whose connection credit, or whose stream credit, is still held (nothing is
+ *   returned then). The connection's error if it has failed; GHTTP_ERR_OOM.
+ */
 GHTTP_API GHTTP_Result ghttp_h2_conn_consume(
+    GHTTP_H2Conn * conn, uint32_t stream_id, size_t n);
+
+/**
+ * Return the connection credit only, for @p n octets of a stream's data
+ * (manual flow control).
+ *
+ * The flow-control windows of a connection and of its streams are separate
+ * (RFC 9113 sections 5.2 and 6.9), and when to return each is the receiver's
+ * choice (section 5.2.1). A server that buffers a request body returns the
+ * connection credit when the octets are buffered and the stream credit when
+ * the application consumes them (ghttp_h2_conn_consume_stream()), so one
+ * unread body holds its own stream's window and never the whole connection's.
+ * The buffer is the caller's to bound: a stream whose connection credit has
+ * gone back can still send up to its own window.
+ *
+ * @return As ghttp_h2_conn_consume(); GHTTP_ERR_INVALID when @p n is more
+ *   than the stream's octets whose connection credit is still held. No stream
+ *   credit is returned.
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_consume_connection(
+    GHTTP_H2Conn * conn, uint32_t stream_id, size_t n);
+
+/**
+ * Return the stream credit only, for @p n octets of a stream's data (manual
+ * flow control); see ghttp_h2_conn_consume_connection(). The two counts are
+ * independent: neither call requires the other first.
+ *
+ * @return As ghttp_h2_conn_consume(); GHTTP_ERR_INVALID when @p n is more
+ *   than the stream's octets whose stream credit is still held. No connection
+ *   credit is returned.
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_consume_stream(
     GHTTP_H2Conn * conn, uint32_t stream_id, size_t n);
 
 /** Reset a stream with RST_STREAM. */
@@ -521,11 +568,11 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * conn, const uint8_t dat
  * @param debug Additional debug data for the frame, or NULL with @p debug_len 0.
  * @return GHTTP_OK. GHTTP_ERR_INVALID for a NULL connection, a client (only a
  *   server has streams of the peer's to wait for; a client ends with
- *   ghttp_h2_conn_shutdown()), after any GOAWAY has been sent (a second
- *   announcement would raise the last stream id, which section 6.8 forbids),
- *   or for debug data longer than the peer's SETTINGS_MAX_FRAME_SIZE less
- *   the 8 octets before it. The connection's error if
- *   it has failed; GHTTP_ERR_OOM.
+ *   ghttp_h2_conn_shutdown()), after any GOAWAY has been sent (after one with
+ *   a real id, 2^31-1 would raise it, which section 6.8 forbids; after an
+ *   announcement, it would say nothing new), or for debug data longer than
+ *   the peer's SETTINGS_MAX_FRAME_SIZE less the 8 octets before it. The
+ *   connection's error if it has failed; GHTTP_ERR_OOM.
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_announce_shutdown(
     GHTTP_H2Conn * conn, const void * debug, size_t debug_len);

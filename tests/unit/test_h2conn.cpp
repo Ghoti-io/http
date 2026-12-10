@@ -2373,6 +2373,134 @@ TEST(H2GracefulGoaway, TheAnnouncementIsRefusedWhereItWouldRaiseTheIdOrHasNoMean
   }
 }
 
+// ---- Connection credit and stream credit returned apart: RFC 9113 sections 5.2, 6.9 ---
+//
+// "Flow control is used for both individual streams and the connection as a whole",
+// and when a receiver sends WINDOW_UPDATE is its own choice (section 5.2.1). A server
+// returns connection credit when it buffers a body and stream credit when the
+// application reads it, so one unread body cannot hold the whole connection.
+
+TEST(H2SplitCredit, AConnectionOnlyConsumeReturnsConnectionCreditAndNoStreamCredit) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  FlowServer o(l);
+  for (int i = 0; i < 4; i++) o.feed(data(1, std::string(10000, 'x')));
+  o.wrote();
+  ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 40000), GHTTP_OK);
+  auto fs = o.wrote();
+  EXPECT_EQ(window_updates_for(fs, 0), 40000u);
+  EXPECT_EQ(window_updates_for(fs, 1), 0u) << "the stream's credit waits for consumption";
+  int64_t sw, rw;
+  ASSERT_EQ(ghttp_h2_conn_stream_windows(o.s.c, 1, &sw, &rw), GHTTP_OK);
+  EXPECT_EQ(rw, 65535 - 40000);
+  EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535);
+  // Now the application reads it.
+  ASSERT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 40000), GHTTP_OK);
+  fs = o.wrote();
+  EXPECT_EQ(window_updates_for(fs, 1), 40000u);
+  EXPECT_EQ(window_updates_for(fs, 0), 0u) << "the connection's credit went back already";
+  ASSERT_EQ(ghttp_h2_conn_stream_windows(o.s.c, 1, &sw, &rw), GHTTP_OK);
+  EXPECT_EQ(rw, 65535);
+}
+
+TEST(H2SplitCredit, AStreamOnlyConsumeReturnsStreamCreditAndNoConnectionCredit) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  FlowServer o(l);
+  for (int i = 0; i < 4; i++) o.feed(data(1, std::string(10000, 'x')));
+  o.wrote();
+  ASSERT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 40000), GHTTP_OK)
+      << "the two are independent: neither needs the other first";
+  auto fs = o.wrote();
+  EXPECT_EQ(window_updates_for(fs, 1), 40000u);
+  EXPECT_EQ(window_updates_for(fs, 0), 0u);
+  EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535 - 40000);
+  ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 40000), GHTTP_OK);
+  EXPECT_EQ(window_updates_for(o.wrote(), 0), 40000u);
+}
+
+TEST(H2SplitCredit, EachCountIsBoundedByWhatWasReceivedAndARefusalChangesNothing) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  FlowServer o(l);
+  for (int i = 0; i < 4; i++) o.feed(data(1, std::string(10000, 'x')));
+  o.wrote();
+  EXPECT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 40001), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 40001), GHTTP_ERR_INVALID);
+  ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 40000), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 1), GHTTP_ERR_INVALID)
+      << "connection credit given twice";
+  // Both together needs both counts: the connection's is spent, so nothing moves,
+  // not even the stream's half.
+  o.wrote();
+  EXPECT_EQ(ghttp_h2_conn_consume(o.s.c, 1, 40000), GHTTP_ERR_INVALID);
+  EXPECT_TRUE(o.wrote().empty());
+  int64_t sw, rw;
+  ASSERT_EQ(ghttp_h2_conn_stream_windows(o.s.c, 1, &sw, &rw), GHTTP_OK);
+  EXPECT_EQ(rw, 65535 - 40000);
+  ASSERT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 40000), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 1), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_consume_connection(nullptr, 1, 0), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_consume_stream(nullptr, 1, 0), GHTTP_ERR_INVALID);
+  // A stream that is gone: its connection credit went back when it closed.
+  EXPECT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 99, 5), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 99, 5), GHTTP_OK);
+}
+
+TEST(H2SplitCredit, OneUnreadBodyDoesNotStallTheOtherStreams_E1) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  OpenServer o(l);
+  o.request(1, request_list("POST", "/"), END_HEADERS);
+  o.request(3, request_list("POST", "/"), END_HEADERS);
+  o.wrote();
+  // Stream 1's body arrives and is buffered, unread: the server returns its
+  // connection credit as it buffers.
+  for (int i = 0; i < 4; i++) {
+    o.feed(data(1, std::string(15000, 'a')));
+    ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 15000), GHTTP_OK);
+  }
+  EXPECT_EQ(window_updates_for(o.wrote(), 1), 0u) << "stream 1 is held at its own window";
+  // 45000 of the 60000 have gone back (credit is batched by half a window), so
+  // stream 3 has 50535 of connection window where it would have had 5535.
+  EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535 - 60000 + 45000);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(o.feed(data(3, std::string(15000, 'b'))).size(), 1u);
+  }
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  {
+    // The control: with no connection credit returned for the unread body, the
+    // same first frame on stream 3 is over the connection window.
+    OpenServer p(l);
+    p.request(1, request_list("POST", "/"), END_HEADERS);
+    p.request(3, request_list("POST", "/"), END_HEADERS);
+    for (int i = 0; i < 4; i++) p.feed(data(1, std::string(15000, 'a')));
+    p.wrote();
+    p.feed(data(3, std::string(15000, 'b')));
+    EXPECT_EQ(p.s.result, GHTTP_ERR_CORRUPT);
+    EXPECT_EQ(goaway_code(p.wrote()), static_cast<int>(GHTTP_H2_FLOW_CONTROL_ERROR));
+  }
+  // A stream reset with stream credit still held returns nothing more to the
+  // connection: its connection credit is already back.
+  o.wrote();
+  o.feed(rst(1, GHTTP_H2_CANCEL));
+  EXPECT_EQ(window_updates_for(o.wrote(), 0), 0u);
+}
+
+TEST(H2SplitCredit, AResetStreamReturnsOnlyTheConnectionCreditStillHeld) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  l.initial_window_size = 40000;
+  FlowServer o(l);
+  for (int i = 0; i < 4; i++) o.feed(data(1, std::string(10000, 'x')));
+  ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 10000), GHTTP_OK);
+  o.wrote();
+  o.feed(rst(1, GHTTP_H2_CANCEL));
+  o.wrote();
+  EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535)
+      << "30000 held and 10000 already back: never 50000 (the window would pass its size)";
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

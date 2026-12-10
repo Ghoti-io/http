@@ -784,6 +784,13 @@ plant h2-announcement-holds-the-real-id src/http/h2conn.c testH2conn \
   '  c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;' \
   '  c->goaway_sent_last = c->last_peer_id;'
 
+# Connection credit and stream credit returned apart (RFC 9113 sections 5.2
+# and 6.9): a connection-only consume that returns stream credit as well.
+plant h2-connection-consume-returns-stream-credit src/http/h2conn.c testH2conn \
+  'H2SplitCredit.AConnectionOnlyConsumeReturnsConnectionCreditAndNoStreamCredit' \
+  '  if (r == GHTTP_OK && stream) {' \
+  '  if (r == GHTTP_OK && (stream || connection)) {'
+
 # The generated HPACK tables are checked against the RFC by a gate of their
 # own, not by a unit test: plant a changed Huffman code in a copy and require
 # that gate to fail (and to pass on the copy before it).

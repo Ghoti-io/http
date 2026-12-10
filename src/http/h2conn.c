@@ -63,7 +63,12 @@ typedef struct Stream {
   int64_t send_window;
   int64_t recv_window;
   uint64_t recv_unreturned;  // received and consumed, credit not yet sent
-  uint64_t recv_unconsumed;  // received and not yet consumed (manual flow control)
+  // Manual flow control: octets received whose connection credit, and whose
+  // stream credit, the application has not yet given back. They are separate
+  // so that connection credit can go back when a body is buffered and stream
+  // credit when it is consumed.
+  uint64_t recv_conn_held;
+  uint64_t recv_stream_held;
 } Stream;
 
 typedef enum { KIND_NEW, KIND_EXISTING, KIND_DISCARD } BlockKind;
@@ -416,11 +421,11 @@ static GHTTP_Result stream_remove(GHTTP_H2Conn * c, uint32_t id, ClosedHow how) 
   GHTTP_Result r = GHTTP_OK;
   for (size_t i = 0; i < c->nstreams; i++) {
     if (c->streams[i].id == id) {
-      uint64_t unconsumed = c->streams[i].recv_unconsumed;
+      uint64_t held = c->streams[i].recv_conn_held;
       c->streams[i] = c->streams[--c->nstreams];
-      if (unconsumed > 0) {
+      if (held > 0) {
         // Data the application will never consume must not leak window.
-        r = credit_connection(c, unconsumed);
+        r = credit_connection(c, held);
       }
       break;
     }
@@ -760,7 +765,8 @@ static GHTTP_Result on_data(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   }
   if (r == GHTTP_OK) {
     if (c->limits.manual_flow_control) {
-      s->recv_unconsumed += dlen;
+      s->recv_conn_held += dlen;
+      s->recv_stream_held += dlen;
     } else if (dlen > 0) {
       r = credit_connection(c, dlen);
       if (r == GHTTP_OK) {
@@ -1881,8 +1887,13 @@ GHTTP_Result ghttp_h2_conn_send_data(GHTTP_H2Conn * c, uint32_t stream_id,
   return GHTTP_OK;
 }
 
-GHTTP_Result ghttp_h2_conn_consume(
-    GHTTP_H2Conn * c, uint32_t stream_id, size_t n) {
+/**
+ * Give back @p n octets of a stream's received data: its connection credit,
+ * its stream credit, or both. Both counts are checked before either changes,
+ * so a refused call changes nothing.
+ */
+static GHTTP_Result give_back(GHTTP_H2Conn * c, uint32_t stream_id, size_t n,
+    bool connection, bool stream) {
   if (!c) {
     return GHTTP_ERR_INVALID;
   }
@@ -1891,17 +1902,39 @@ GHTTP_Result ghttp_h2_conn_consume(
   }
   Stream * s = stream_find(c, stream_id);
   if (!s) {
-    return GHTTP_OK;  // closed: its credit was returned when it went
+    // Closed: its connection credit was returned when it went, and a closed
+    // stream has no window to restore.
+    return GHTTP_OK;
   }
-  if (n > s->recv_unconsumed) {
+  if ((connection && n > s->recv_conn_held)
+      || (stream && n > s->recv_stream_held)) {
     return GHTTP_ERR_INVALID;
   }
-  s->recv_unconsumed -= n;
-  GHTTP_Result r = credit_connection(c, n);
-  if (r == GHTTP_OK) {
+  GHTTP_Result r = GHTTP_OK;
+  if (connection) {
+    s->recv_conn_held -= n;
+    r = credit_connection(c, n);
+  }
+  if (r == GHTTP_OK && stream) {
+    s->recv_stream_held -= n;
     r = credit_stream(c, s, n);
   }
   return r;
+}
+
+GHTTP_Result ghttp_h2_conn_consume(
+    GHTTP_H2Conn * c, uint32_t stream_id, size_t n) {
+  return give_back(c, stream_id, n, true, true);
+}
+
+GHTTP_Result ghttp_h2_conn_consume_connection(
+    GHTTP_H2Conn * c, uint32_t stream_id, size_t n) {
+  return give_back(c, stream_id, n, true, false);
+}
+
+GHTTP_Result ghttp_h2_conn_consume_stream(
+    GHTTP_H2Conn * c, uint32_t stream_id, size_t n) {
+  return give_back(c, stream_id, n, false, true);
 }
 
 GHTTP_Result ghttp_h2_conn_reset_stream(

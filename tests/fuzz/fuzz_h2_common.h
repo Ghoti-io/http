@@ -188,7 +188,15 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
             note(ghttp_h2_conn_send_data(c, ev.stream_id, ev.data, ev.data_len, 0, &acc));
           }
           if (limits.manual_flow_control && ev.data_len > 0) {
-            note(ghttp_h2_conn_consume(c, ev.stream_id, ev.data_len));
+            // Every other stream returns its two credits apart, as a server
+            // that buffers a body does: the connection's first, then the
+            // stream's.
+            if ((ev.stream_id >> 1) & 1) {
+              note(ghttp_h2_conn_consume_connection(c, ev.stream_id, ev.data_len));
+              note(ghttp_h2_conn_consume_stream(c, ev.stream_id, ev.data_len));
+            } else {
+              note(ghttp_h2_conn_consume(c, ev.stream_id, ev.data_len));
+            }
           }
           break;
         }

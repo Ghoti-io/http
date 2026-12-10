@@ -90,3 +90,40 @@ REFUSED_STREAM, so the client may retry them elsewhere.
 - *Its debug data fits the peer's frame size.* A frame over the peer's
   SETTINGS_MAX_FRAME_SIZE is an error to it (section 4.2), so longer debug
   data is refused rather than sent.
+
+## Connection credit and stream credit, returned apart (HTTP/2)
+
+**Need.** HTTP/2 flow control is "used for both individual streams and the
+connection as a whole" (RFC 9113 section 5.2), and when a receiver sends
+WINDOW_UPDATE is its own choice (section 5.2.1). A server that returns credit
+only when the application reads a body lets one slow reader hold the
+connection window, and so stall every other stream on the connection. Section
+5.2.2 names that case: flow control exists so a receiver "unable to process
+data on one stream yet wants to continue to process other streams".
+
+**Provided.** With `manual_flow_control`, `ghttp_h2_conn_consume_connection()`
+returns a stream's octets to the connection window and
+`ghttp_h2_conn_consume_stream()` to the stream's window.
+`ghttp_h2_conn_consume()` does both, as it always did. A server returns
+connection credit as it buffers a body and stream credit as the application
+reads it; the unread body then holds only its own stream's window.
+
+**Decisions.**
+
+- *Two counts, independent.* Each stream keeps the octets whose connection
+  credit, and whose stream credit, are still held. Each call is bounded by its
+  own count, neither requires the other first, and `ghttp_h2_conn_consume()`
+  needs both and changes nothing when either is short, so a refused call
+  never returns half its credit.
+- *The buffer is the caller's to bound.* Returning connection credit on
+  buffering lets the peer send more on other streams, and a stream whose
+  connection credit went back can still send up to its own window: the memory
+  held for unread bodies is the caller's to cap, per stream and in all. The
+  codec does not buffer bodies and cannot know the caller's budget.
+- *A closed stream returns what it still held, and only that.* When a stream
+  closes (ended, reset, refused), the connection credit it still held goes
+  back, so the connection window never leaks; credit already returned is not
+  returned twice.
+- *Batched as before.* Credit still goes out as WINDOW_UPDATE frames batched
+  until at least half a window is owed, separately for the connection and for
+  each stream, and none is sent for a stream the peer has ended.

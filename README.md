@@ -13,6 +13,10 @@ about where a message ends.
 It is a codec and nothing more: no client, no server, no routing, no cookies, no
 content codings, no HTTP/3, no server push and no stream priorities. A request target is classified into its four forms
 and kept verbatim; decoding and normalising it belongs to the caller.
+[documentation/design.md](documentation/design.md) records what a server built
+on these codecs needs from them (which limit a refusal broke, a graceful
+HTTP/2 shutdown, flow-control credit returned per window) and why each is
+shaped as it is.
 
 ## What it enforces
 
@@ -58,7 +62,12 @@ a tunnel whose DATA is opaque. A server shuts a connection down gracefully in
 the two steps of RFC 9113 section 6.8: `ghttp_h2_conn_announce_shutdown()`
 sends GOAWAY with the last stream id 2^31-1, so requests already in flight are
 still taken, and `ghttp_h2_conn_shutdown()`, a round trip later, names the real
-last stream.
+last stream. With `manual_flow_control`, receive credit goes back when the
+caller says: `ghttp_h2_conn_consume_connection()` and
+`ghttp_h2_conn_consume_stream()` return a stream's octets to the connection
+window and to the stream's window separately, so a server can free the
+connection as soon as it has buffered a body and hold the stream until the
+body is read.
 
 ## WebSocket
 
@@ -215,7 +224,8 @@ stream-state check, an unmasked WebSocket frame accepted, UTF-8 not carried acro
 fragments, a fragmented control frame allowed, an inflate bomb limit off, a setting
 accepted from a client, a `:protocol` without the setting, a tunnel that ignores
 END_STREAM, a handshake key accepted over HTTP/2, a graceful-shutdown GOAWAY that
-names the real last stream first) and
+names the real last stream first, stream credit returned by a connection-only
+consume) and
 requires the tests to go red for each, and
 `check-oracle`, which parses a generated corpus (valid and invalid) with this
 library and with llhttp, h11 and Go's net/http in one pinned container image

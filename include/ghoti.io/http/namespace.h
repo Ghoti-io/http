@@ -127,6 +127,8 @@
 #define ghttp_h2_conn_connection_recv_window GHOTIIO_HTTP(ghttp_h2_conn_connection_recv_window)
 #define ghttp_h2_conn_connection_send_window GHOTIIO_HTTP(ghttp_h2_conn_connection_send_window)
 #define ghttp_h2_conn_consume GHOTIIO_HTTP(ghttp_h2_conn_consume)
+#define ghttp_h2_conn_consume_connection GHOTIIO_HTTP(ghttp_h2_conn_consume_connection)
+#define ghttp_h2_conn_consume_stream GHOTIIO_HTTP(ghttp_h2_conn_consume_stream)
 #define ghttp_h2_conn_create GHOTIIO_HTTP(ghttp_h2_conn_create)
 #define ghttp_h2_conn_destroy GHOTIIO_HTTP(ghttp_h2_conn_destroy)
 #define ghttp_h2_conn_error GHOTIIO_HTTP(ghttp_h2_conn_error)
