@@ -228,6 +228,22 @@ static uint32_t goaway_id(const GHTTP_H2Conn * c) {
       ? c->goaway_sent_last : c->last_peer_id;
 }
 
+/**
+ * Whether a GOAWAY the caller asked for, with @p debug_len octets of debug
+ * data, fits under max_buffered_bytes. One without debug data always does:
+ * ending a connection must never be refused for want of room, and it is a
+ * fixed 17 octets the caller, not the peer, chose to send.
+ */
+static bool goaway_fits(const GHTTP_H2Conn * c, size_t debug_len) {
+  if (debug_len == 0) {
+    return true;
+  }
+  size_t out = ghttp_buffer_size(c->out);
+  size_t frame = GHTTP_H2_FRAME_HEADER_SIZE + 8 + debug_len;
+  return out <= c->limits.max_buffered_bytes
+      && frame <= c->limits.max_buffered_bytes - out;
+}
+
 /** End the connection: record why, queue GOAWAY. Always returns @p r. */
 static GHTTP_Result conn_fail(GHTTP_H2Conn * c, uint32_t code,
     const char * reason, GHTTP_Result r) {
@@ -441,9 +457,10 @@ static GHTTP_Result close_if_done(GHTTP_H2Conn * c, Stream * s) {
   return GHTTP_OK;
 }
 
-/** A stream error: RST_STREAM, forget the stream, and report it. */
-static GHTTP_Result stream_error(
-    GHTTP_H2Conn * c, uint32_t id, uint32_t code, ClosedHow how) {
+/** RST_STREAM, forget the stream, and report it; @p counted says whether the
+ *  reset counts toward the rapid-reset budget. */
+static GHTTP_Result reset_and_report(GHTTP_H2Conn * c, uint32_t id,
+    uint32_t code, ClosedHow how, bool counted) {
   if (ghttp_h2_write_rst_stream(c->out, id, code) != GHTTP_OK) {
     return oom(c);
   }
@@ -455,10 +472,17 @@ static GHTTP_Result stream_error(
   c->ev.stream_id = id;
   c->ev.error_code = code;
   // A reset provoked by the peer counts like one it sent (rapid reset).
-  if (++c->n_rst > c->limits.max_rst_per_interval) {
+  if (counted && ++c->n_rst > c->limits.max_rst_per_interval) {
     return calm(c, "too many RST_STREAM frames");
   }
+  // Uncounted or not, the replies are bounded by what the peer drains.
   return check_output(c);
+}
+
+/** A stream error: RST_STREAM, forget the stream, and report it. */
+static GHTTP_Result stream_error(
+    GHTTP_H2Conn * c, uint32_t id, uint32_t code, ClosedHow how) {
+  return reset_and_report(c, id, code, how, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -924,8 +948,17 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
 
   if (c->hb_kind == KIND_NEW) {
     // A request opens a stream (a server).
-    if ((c->goaway_sent && id > c->goaway_sent_last)
-        || count_peer_streams(c) >= c->limits.max_concurrent_streams
+    if (c->goaway_sent && id > c->goaway_sent_last) {
+      // Section 6.8: a stream above the last id of our GOAWAY may be
+      // discarded; it is still answered with REFUSED_STREAM, so that the
+      // client knows to retry it elsewhere, but the client did not provoke it
+      // by resetting anything, so it does not count toward the rapid-reset
+      // budget. A client still opening streams it was told would be refused
+      // is bounded by the output limit, not ended for it.
+      return reset_and_report(
+          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);
+    }
+    if (count_peer_streams(c) >= c->limits.max_concurrent_streams
         || c->nstreams >= c->limits.max_streams) {
       return stream_error(c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST);
     }
@@ -1988,6 +2021,9 @@ GHTTP_Result ghttp_h2_conn_announce_shutdown(
       || debug_len > c->peer.max_frame_size - 8) {
     return GHTTP_ERR_INVALID;
   }
+  if (!goaway_fits(c, debug_len)) {
+    return GHTTP_ERR_LIMIT;  // nothing sent; it may be sent without debug data
+  }
   GHTTP_Result r = ghttp_h2_write_goaway(c->out, GHTTP_H2_MAX_STREAM_ID,
       GHTTP_H2_NO_ERROR, debug, debug_len);
   if (r == GHTTP_ERR_OOM) {
@@ -2016,6 +2052,9 @@ GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * c, uint32_t error_code,
   // (section 4.2); the frame writer bounds only by the protocol's maximum.
   if (debug_len > c->peer.max_frame_size - 8) {
     return GHTTP_ERR_INVALID;
+  }
+  if (!goaway_fits(c, debug_len)) {
+    return GHTTP_ERR_LIMIT;  // nothing sent; it may be sent without debug data
   }
   uint32_t last = goaway_id(c);
   GHTTP_Result r = ghttp_h2_write_goaway(c->out, last, error_code, debug, debug_len);

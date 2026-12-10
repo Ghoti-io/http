@@ -364,11 +364,10 @@ plant h2-rapid-reset-not-counted src/http/h2conn.c testH2conn \
 
 plant h2-own-resets-not-counted src/http/h2conn.c testH2conn \
   'H2Abuse.ResetsThisEndpointSendsBecauseOfThePeerCountTowardRapidReset' \
-  '  if (++c->n_rst > c->limits.max_rst_per_interval) {
+  '  if (counted && ++c->n_rst > c->limits.max_rst_per_interval) {
     return calm(c, "too many RST_STREAM frames");
-  }
-  return check_output(c);' \
-  '  return check_output(c);'
+  }' \
+  '  (void)counted;'
 
 plant h2-goaway-names-an-unaccepted-block src/http/h2conn.c testH2conn \
   'H2Goaway.ABlockThatWasNeverAcceptedIsNotNamedByTheGoaway_Section6_8' \
@@ -886,6 +885,28 @@ plant h2-announcement-holds-the-real-id src/http/h2conn.c testH2conn \
   'H2GracefulGoaway.AStreamInFlightIsAcceptedThenTheRealIdIsSentAndLaterStreamsAreRefused_Section6_8' \
   '  c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;' \
   '  c->goaway_sent_last = c->last_peer_id;'
+
+# A GOAWAY's debug data is bounded by the output limit, and one without debug
+# data always goes; refusals above our GOAWAY's last id are not counted as
+# resets (section 6.8).
+plant h2-goaway-debug-past-the-output-limit src/http/h2conn.c testH2conn \
+  'H2Goaway.DebugDataIsBoundedByTheOutputLimitAndAGoawayWithoutItAlwaysGoes' \
+  '  return out <= c->limits.max_buffered_bytes
+      && frame <= c->limits.max_buffered_bytes - out;' \
+  '  return c->limits.max_buffered_bytes > 0 || out + frame > 0;'
+
+plant h2-goaway-without-debug-refused-when-the-output-is-full src/http/h2conn.c testH2conn \
+  'H2Goaway.DebugDataIsBoundedByTheOutputLimitAndAGoawayWithoutItAlwaysGoes' \
+  '  if (debug_len == 0) {
+    return true;
+  }
+  size_t out = ghttp_buffer_size(c->out);' \
+  '  size_t out = ghttp_buffer_size(c->out);'
+
+plant h2-refusal-after-goaway-counted-as-a-reset src/http/h2conn.c testH2conn \
+  'H2GracefulGoaway.StreamsRefusedAfterTheGoawayDoNotCountTowardTheResetBudget_Section6_8' \
+  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);' \
+  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, true);'
 
 # Connection credit and stream credit returned apart (RFC 9113 sections 5.2
 # and 6.9): a connection-only consume that returns stream credit as well.

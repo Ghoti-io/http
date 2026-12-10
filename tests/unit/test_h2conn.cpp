@@ -1763,6 +1763,53 @@ TEST(H2Goaway, ShutdownDebugDataMustFitThePeersFrameSize_Section4_2) {
   }
 }
 
+// A GOAWAY's debug data is the caller's to choose and is bounded by the peer's
+// frame size, which can be 2^24-1: it must not carry the queued output past
+// max_buffered_bytes. A GOAWAY without debug data always goes, so that ending a
+// connection is never refused for want of room.
+TEST(H2Goaway, DebugDataIsBoundedByTheOutputLimitAndAGoawayWithoutItAlwaysGoes) {
+  GHTTP_H2Limits l = limits();
+  l.max_buffered_bytes = l.max_frame_size + GHTTP_H2_FRAME_HEADER_SIZE;  // 16393, the least allowed
+  const size_t fits = l.max_buffered_bytes - GHTTP_H2_FRAME_HEADER_SIZE - 8;  // 16376
+  std::string big(fits + 1, 'd');
+  for (int announce = 0; announce < 2; announce++) {
+    OpenServer o(l, {{GHTTP_H2_SETTINGS_MAX_FRAME_SIZE, 100000}});
+    auto send = [&](const std::string & d) {
+      return announce
+          ? ghttp_h2_conn_announce_shutdown(o.s.c, d.data(), d.size())
+          : ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, d.data(), d.size());
+    };
+    // Within the peer's frame size, over the output limit: refused, nothing sent,
+    // the connection unharmed.
+    EXPECT_EQ(send(big), GHTTP_ERR_LIMIT) << announce;
+    EXPECT_EQ(ghttp_h2_conn_output_size(o.s.c), 0u);
+    EXPECT_EQ(ghttp_h2_conn_error(o.s.c, nullptr, nullptr), GHTTP_OK);
+    EXPECT_EQ(send(std::string(100000 - 8, 'd')), GHTTP_ERR_LIMIT) << "a whole frame of the peer's";
+    // Exactly the room there is.
+    EXPECT_EQ(send(big.substr(1)), GHTTP_OK) << announce;
+    auto fs = o.wrote();
+    ASSERT_EQ(fs.size(), 1u);
+    EXPECT_EQ(fs[0].payload.size(), 8 + fits);
+  }
+  for (int announce = 0; announce < 2; announce++) {
+    // Output the peer has not drained already fills the buffer: debug data is
+    // refused, and the GOAWAY without it still goes.
+    OpenServer o(l);
+    while (ghttp_h2_conn_output_size(o.s.c) <= l.max_buffered_bytes) {
+      ASSERT_EQ(ghttp_h2_conn_ping(o.s.c, reinterpret_cast<const uint8_t *>("fill-out")), GHTTP_OK);
+    }
+    size_t before = ghttp_h2_conn_output_size(o.s.c);
+    GHTTP_Result r = announce ? ghttp_h2_conn_announce_shutdown(o.s.c, "x", 1)
+                              : ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, "x", 1);
+    EXPECT_EQ(r, GHTTP_ERR_LIMIT);
+    EXPECT_EQ(ghttp_h2_conn_output_size(o.s.c), before);
+    r = announce ? ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0)
+                 : ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0);
+    EXPECT_EQ(r, GHTTP_OK);
+    EXPECT_EQ(ghttp_h2_conn_output_size(o.s.c), before + 17);
+  }
+}
+
 TEST(H2Goaway, AGoawayThatRaisesTheLastStreamIdIsAProtocolError_Section6_8) {
   Side c(GHTTP_H2_CLIENT);
   c.feed(settings({}));
@@ -2347,6 +2394,49 @@ TEST(H2GracefulGoaway, AConnectionErrorAfterTheAnnouncementNamesTheRealLastStrea
   ASSERT_EQ(o.s.result, GHTTP_ERR_CORRUPT);
   EXPECT_EQ(goaway_lasts(o.wrote()), (std::vector<uint32_t>{0x7fffffffu, 3}))
       << "lower than the announcement, never higher";
+}
+
+// Section 6.8: streams above the last id of our GOAWAY "might be discarded". They
+// are answered with REFUSED_STREAM, but the client provoked no reset by them, so
+// they do not count toward the rapid-reset budget: a client still opening streams
+// in flight past the GOAWAY is not ended with ENHANCE_YOUR_CALM, and the streams
+// that were accepted finish.
+TEST(H2GracefulGoaway, StreamsRefusedAfterTheGoawayDoNotCountTowardTheResetBudget_Section6_8) {
+  GHTTP_H2Limits l = limits();
+  l.max_rst_per_interval = 3;
+  OpenServer o(l);
+  o.request(1, request_list("POST", "/"), END_HEADERS);
+  o.request(3, request_list("POST", "/"), END_HEADERS);
+  ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0), GHTTP_OK);
+  EXPECT_EQ(goaway_lasts(o.wrote()), (std::vector<uint32_t>{0x7fffffffu, 3}));
+  // Twice the budget, and more.
+  for (uint32_t id = 5; id <= 5 + 2 * 8; id += 2) {
+    EXPECT_EQ(o.request(id), (Events{"STREAM_ERROR " + std::to_string(id) + " REFUSED_STREAM"}));
+    EXPECT_EQ(rst_code(o.wrote(), id), static_cast<int>(GHTTP_H2_REFUSED_STREAM));
+  }
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  // The accepted streams finish.
+  EXPECT_EQ(o.feed(data(1, "one", true)).size(), 1u);
+  EXPECT_EQ(o.feed(data(3, "three", true)).size(), 1u);
+  GHTTP_Response * r = make_response();
+  EXPECT_EQ(ghttp_h2_conn_send_response(o.s.c, 1, r, 1), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_send_response(o.s.c, 3, r, 1), GHTTP_OK);
+  ghttp_response_destroy(r);
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  EXPECT_EQ(goaway_code(o.wrote()), -1) << "no second GOAWAY: nothing ended the connection";
+  EXPECT_EQ(ghttp_h2_conn_stream_count(o.s.c), 0u);
+  {
+    // The control: the same number of refusals before any GOAWAY (over the
+    // concurrency limit) is counted, and ends the connection.
+    GHTTP_H2Limits m = l;
+    m.max_concurrent_streams = 1;
+    OpenServer p(m);
+    p.request(1, request_list("POST", "/"), END_HEADERS);
+    for (uint32_t id = 3; id <= 3 + 2 * 8 && p.s.result == GHTTP_OK; id += 2) p.request(id);
+    EXPECT_EQ(p.s.result, GHTTP_ERR_LIMIT);
+    EXPECT_EQ(goaway_code(p.wrote()), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+  }
 }
 
 TEST(H2GracefulGoaway, TheAnnouncementIsRefusedWhereItWouldRaiseTheIdOrHasNoMeaning) {

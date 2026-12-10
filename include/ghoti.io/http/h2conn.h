@@ -225,7 +225,10 @@ typedef struct GHTTP_H2Limits {
    * RST_STREAM frames: the rapid-reset limit (CVE-2023-44487). Counted are the
    * frames the peer sends and the ones this endpoint sends because of what
    * the peer sent (a malformed request, a refused stream, a flow-control
-   * violation); a reset the application asks for is not counted.
+   * violation); a reset the application asks for is not counted, nor is the
+   * REFUSED_STREAM answering a stream above the last id of a GOAWAY this
+   * endpoint sent (RFC 9113 section 6.8 lets those be discarded; the output
+   * limit still bounds them).
    */
   uint32_t max_rst_per_interval;
   /** DATA frames with no data and no END_STREAM in a row; any HEADERS, or DATA with data or END_STREAM, ends the run. */
@@ -561,12 +564,15 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * conn, const uint8_t dat
  * between: send a PING (ghttp_h2_conn_ping()) after this, and call
  * ghttp_h2_conn_shutdown() when its acknowledgement arrives
  * (GHTTP_H2_EVENT_PING_ACK) or when the caller's own bound on waiting for it
- * runs out. Streams the client opens after the second GOAWAY are refused with
- * REFUSED_STREAM. A connection error in between sends a GOAWAY with the real
- * id as well.
+ * runs out. Streams the client opens with ids above the last id the second
+ * GOAWAY names are refused with REFUSED_STREAM. A connection error in between
+ * sends a GOAWAY with the real id as well.
  *
  * @param debug Additional debug data for the frame, or NULL with @p debug_len 0.
- * @return GHTTP_OK. GHTTP_ERR_INVALID for a NULL connection, a client (only a
+ *   Debug data is optional; a GOAWAY without it is always sent.
+ * @return GHTTP_OK. GHTTP_ERR_LIMIT, and nothing sent, when the frame with
+ *   its debug data would carry the queued output past max_buffered_bytes
+ *   (never for one without debug data). GHTTP_ERR_INVALID for a NULL connection, a client (only a
  *   server has streams of the peer's to wait for; a client ends with
  *   ghttp_h2_conn_shutdown()), after any GOAWAY has been sent (after one with
  *   a real id, 2^31-1 would raise it, which section 6.8 forbids; after an
@@ -579,7 +585,7 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_announce_shutdown(
 
 /**
  * Send GOAWAY with the highest peer-initiated stream accepted so far. Streams
- * the peer opens after it are refused. The connection stays usable for what is
+ * the peer opens with ids above it are refused. The connection stays usable for what is
  * in flight; the caller closes it when that is done. The last stream id of a
  * GOAWAY never rises (RFC 9113 section 6.8): a later call, and the GOAWAY a
  * connection error sends, carry the id of the first one or lower.
@@ -587,8 +593,11 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_announce_shutdown(
  * @param debug Additional debug data for the frame, or NULL with @p debug_len 0.
  * @return GHTTP_OK. GHTTP_ERR_INVALID for a NULL connection, or for debug data
  *   longer than the peer's SETTINGS_MAX_FRAME_SIZE less the 8 octets before
- *   it (a larger frame is an error to the peer, section 4.2); nothing is sent
- *   then. The connection's error if it has failed; GHTTP_ERR_OOM.
+ *   it (a larger frame is an error to the peer, section 4.2); GHTTP_ERR_LIMIT
+ *   when the frame with its debug data would carry the queued output past
+ *   max_buffered_bytes (never for one without debug data, so ending a
+ *   connection is never refused for want of room); nothing is sent then. The
+ *   connection's error if it has failed; GHTTP_ERR_OOM.
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * conn,
     uint32_t error_code, const void * debug, size_t debug_len);

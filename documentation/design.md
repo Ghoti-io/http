@@ -121,6 +121,24 @@ REFUSED_STREAM, so the client may retry them elsewhere.
   would turn a graceful close into an abrupt one, so longer debug data is
   refused rather than sent, by the announcement and by
   `ghttp_h2_conn_shutdown()` alike.
+- *Debug data is bounded by the output limit; the GOAWAY is not.* A peer may
+  allow frames of 2^24-1 octets, so debug data within its frame size can
+  still be far more than `max_buffered_bytes`. A GOAWAY whose debug data would
+  carry the queued output past that limit is refused with `GHTTP_ERR_LIMIT`
+  and nothing is sent, as a header block the caller asks for is. It is not
+  the peer-provoked output check, which ends the connection with
+  ENHANCE_YOUR_CALM: the size is the caller's own argument, and ending the
+  connection for it would send a second GOAWAY blaming the peer. A GOAWAY
+  without debug data is always sent, whatever is queued: ending a connection
+  is never refused for want of room.
+- *Streams refused past the GOAWAY are not resets the client provoked.*
+  Section 6.8 lets a server discard streams above the last id it named. They
+  are still answered with REFUSED_STREAM, so the client knows to retry them,
+  but they do not count toward `max_rst_per_interval`: a client whose requests
+  were in flight when the second GOAWAY went out has done nothing abusive, and
+  counting them would end the connection with ENHANCE_YOUR_CALM while the
+  accepted streams are still finishing. The answers are still bounded, by the
+  output limit.
 
 ## Connection credit and stream credit, returned apart (HTTP/2)
 
