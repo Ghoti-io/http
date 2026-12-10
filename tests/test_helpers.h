@@ -82,12 +82,16 @@ inline std::ostream & operator<<(std::ostream & os, const Msg & m) {
 
 struct Outcome {
   GHTTP_Result result = GHTTP_OK;
+  /** For GHTTP_ERR_LIMIT, where and which cap; NONE otherwise. */
+  GHTTP_LimitPart part = GHTTP_LIMIT_PART_NONE;
+  GHTTP_LimitCap cap = GHTTP_LIMIT_NONE;
   std::vector<Msg> msgs;
   bool operator==(const Outcome &) const = default;
 };
 
 inline std::ostream & operator<<(std::ostream & os, const Outcome & o) {
-  os << "result=" << ghttp_result_string(o.result) << " msgs=" << o.msgs.size();
+  os << "result=" << ghttp_result_string(o.result) << " part=" << o.part
+     << " cap=" << o.cap << " msgs=" << o.msgs.size();
   for (const Msg & m : o.msgs) {
     os << "\n  " << m;
   }
@@ -244,6 +248,14 @@ inline Outcome run(const std::vector<std::string> & pieces,
   if (open) {
     out.msgs.push_back(cur); // cut short: recorded as UNFINISHED
   }
+  // Every parse checks the contract: a part and a cap for a limit, and for
+  // nothing else.
+  out.part = ghttp_parser_limit_part(p);
+  out.cap = ghttp_parser_limit_cap(p);
+  EXPECT_EQ(out.result == GHTTP_ERR_LIMIT, out.part != GHTTP_LIMIT_PART_NONE)
+      << ghttp_result_string(out.result);
+  EXPECT_EQ(out.result == GHTTP_ERR_LIMIT, out.cap != GHTTP_LIMIT_NONE)
+      << ghttp_result_string(out.result);
   ghttp_parser_destroy(p);
   return out;
 }

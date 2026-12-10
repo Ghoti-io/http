@@ -249,6 +249,201 @@ TEST(Limits, SmallLimitsNeverMakeTheResultDependOnTheSplit) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Which limit and where (ghttp_parser_limit_part, ghttp_parser_limit_cap).
+// RFC 9112 section 3 asks 414 for a long target and 501 for a long method;
+// RFC 9110 section 5.4 a 4xx for a field section; RFC 9112 section 7.1.1 a
+// 4xx for chunk extensions; RFC 9110 section 15.5.14 413 for a body. A server
+// can only answer each with its status if the parser says which part it was.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+Options line(size_t v) {
+  return with([](GHTTP_Limits & l, size_t n) { l.max_line_length = n; }, v);
+}
+
+Options head(size_t v) {
+  return with([](GHTTP_Limits & l, size_t n) { l.max_head_bytes = n; }, v);
+}
+
+/** Refused as a limit, at @p part, for @p cap, whole and byte by byte alike. */
+void expect_part(const std::string & s, const Options & o, GHTTP_LimitPart part,
+    GHTTP_LimitCap cap) {
+  Outcome r = both(s, o);
+  EXPECT_EQ(r.result, GHTTP_ERR_LIMIT) << s;
+  EXPECT_EQ(r.part, part) << s;
+  EXPECT_EQ(r.cap, cap) << s;
+}
+
+const std::string chunked = "Transfer-Encoding: chunked";
+
+} // namespace
+
+TEST(LimitPart, ALongMethodIsTheMethod_Rfc9112_3) {
+  // "ABCDEFGHI" alone passes a line of 8.
+  expect_part("ABCDEFGHI / HTTP/1.1\r\nHost: h\r\n\r\n", line(8),
+      GHTTP_LIMIT_PART_METHOD, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // A method with no space at all, cut at the cap before the line ends.
+  expect_part(std::string(100, 'M'), line(16), GHTTP_LIMIT_PART_METHOD,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // The method fills the line and its space is one past: still the method's.
+  expect_part("ABCDEFGH / HTTP/1.1\r\nHost: h\r\n\r\n", line(8),
+      GHTTP_LIMIT_PART_METHOD, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // The head cap reached inside the method is reported there too.
+  expect_part("ABCDEFGHI / HTTP/1.1\r\nHost: h\r\n\r\n", head(5),
+      GHTTP_LIMIT_PART_METHOD, GHTTP_LIMIT_MAX_HEAD_BYTES);
+}
+
+TEST(LimitPart, ALongTargetIsTheTarget_Rfc9112_3) {
+  std::string s = "GET /" + std::string(40, 'a') + " HTTP/1.1\r\nHost: h\r\n\r\n";
+  expect_part(s, line(20), GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  expect_part(s, head(20), GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_HEAD_BYTES);
+  // The first byte past the method's space is the target's.
+  expect_part("GET /x HTTP/1.1\r\nHost: h\r\n\r\n", line(4),
+      GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // "GET /aaaaa" is ten: the space after it is the target's.
+  expect_part("GET /aaaaa HTTP/1.1\r\nHost: h\r\n\r\n", line(10),
+      GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // One more and the target fits with its space: the version is over.
+  expect_part("GET /aaaaa HTTP/1.1\r\nHost: h\r\n\r\n", line(11),
+      GHTTP_LIMIT_PART_START_LINE, GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+TEST(LimitPart, TheVersionEmptyLinesBeforeAndAStatusLineAreTheStartLine) {
+  std::string req = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+  expect_part(req, line(13), GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // The CRLF that ends the request line, under the head cap.
+  expect_part(req, head(15), GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_HEAD_BYTES);
+  // Empty lines a server skips before the request line (RFC 9112 section 2.2).
+  expect_part("\r\n\r\n\r\n" + req, head(5), GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_HEAD_BYTES);
+  Options r = responses();
+  r.limits.max_line_length = 10;
+  expect_part(crlf("HTTP/1.1 200 OK\n\n"), r, GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+TEST(LimitPart, AFieldLineTheCountAndTheFinalEmptyLineAreTheFieldSection_Rfc9110_5_4) {
+  std::string s = "GET / HTTP/1.1\r\nHost: h\r\nX: " + std::string(40, 'v')
+      + "\r\n\r\n";
+  expect_part(s, line(30), GHTTP_LIMIT_PART_FIELD_SECTION,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+  Options count = with(
+      [](GHTTP_Limits & l, size_t n) { l.max_header_count = n; }, 1);
+  expect_part(s, count, GHTTP_LIMIT_PART_FIELD_SECTION,
+      GHTTP_LIMIT_MAX_HEADER_COUNT);
+  // Everything but the last byte fits: the final empty line is the section's.
+  expect_part(s, head(s.size() - 1), GHTTP_LIMIT_PART_FIELD_SECTION,
+      GHTTP_LIMIT_MAX_HEAD_BYTES);
+  // The first byte of the first field line.
+  expect_part(s, head(16), GHTTP_LIMIT_PART_FIELD_SECTION,
+      GHTTP_LIMIT_MAX_HEAD_BYTES);
+}
+
+TEST(LimitPart, AContentLengthAChunkAndACloseDelimitedBodyAreTheBody_Rfc9110_15_5_14) {
+  Options o = with([](GHTTP_Limits & l, size_t n) { l.max_body_bytes = n; }, 5);
+  expect_part(post("Content-Length: 6", "hello!"), o, GHTTP_LIMIT_PART_BODY,
+      GHTTP_LIMIT_MAX_BODY_BYTES);
+  // Too large for 64 bits: past any cap, reported as the body cap.
+  expect_part(post("Content-Length: 99999999999999999999", ""), Options(),
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  expect_part(post(chunked, "3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n"), o,
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  // A chunk over the chunk cap and the body cap both is the body's (413).
+  Options both_caps = o;
+  both_caps.limits.max_chunk_size = 4;
+  expect_part(post(chunked, "6\r\nabcdef\r\n0\r\n\r\n"), both_caps,
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  Options r = responses();
+  r.limits.max_body_bytes = 5;
+  expect_part(crlf("HTTP/1.1 200 OK\n\n") + "123456", r, GHTTP_LIMIT_PART_BODY,
+      GHTTP_LIMIT_MAX_BODY_BYTES);
+}
+
+TEST(LimitPart, TheSizeOfAChunkIsTheChunkSize) {
+  Options o = with([](GHTTP_Limits & l, size_t n) { l.max_chunk_size = n; }, 4);
+  expect_part(post(chunked, "5\r\nabcde\r\n0\r\n\r\n"), o,
+      GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
+  // Beyond 64 bits, before the line ends.
+  expect_part(post(chunked, "10000000000000000\r\n"), Options(),
+      GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
+  // Lines of 30 hold every line of the head ("Transfer-Encoding: chunked" is
+  // the longest), so only the chunk-size line can break them.
+  // Leading zeros longer than a line.
+  expect_part(post(chunked, std::string(40, '0') + "1\r\nx\r\n0\r\n\r\n"),
+      line(30), GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // Thirty digits fill the line; the ";" that ends them is the size's.
+  expect_part(post(chunked, std::string(29, '0') + "1;e\r\nx\r\n0\r\n\r\n"),
+      line(30), GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+TEST(LimitPart, ChunkExtensionsAreTheChunkExtension_Rfc9112_7_1_1) {
+  // Lines of 30 hold every line of the head, as above.
+  std::string ext = ";" + std::string(40, 'e');
+  expect_part(post(chunked, "1" + ext + "\r\nx\r\n0\r\n\r\n"), line(30),
+      GHTTP_LIMIT_PART_CHUNK_EXTENSION, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // On the last chunk as well.
+  expect_part(post(chunked, "1\r\nx\r\n0" + ext + "\r\n\r\n"), line(30),
+      GHTTP_LIMIT_PART_CHUNK_EXTENSION, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // The first extension byte after the ";".
+  expect_part(post(chunked, std::string(28, '0') + "1;e\r\nx\r\n0\r\n\r\n"),
+      line(30), GHTTP_LIMIT_PART_CHUNK_EXTENSION, GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+TEST(LimitPart, TrailerBytesCountAndLinesAreTheTrailerSection) {
+  std::string trailers = "T1: a\r\nT2: " + std::string(30, 'b') + "\r\n\r\n";
+  std::string s = post(chunked, "0\r\n" + trailers);
+  Options bytes;
+  bytes.limits.max_trailer_bytes = trailers.size() - 1;
+  expect_part(s, bytes, GHTTP_LIMIT_PART_TRAILER_SECTION,
+      GHTTP_LIMIT_MAX_TRAILER_BYTES);
+  Options count;
+  count.limits.max_trailer_count = 1;
+  expect_part(s, count, GHTTP_LIMIT_PART_TRAILER_SECTION,
+      GHTTP_LIMIT_MAX_TRAILER_COUNT);
+  Options l;
+  l.limits.max_line_length = 30;  // "Transfer-Encoding: chunked" fits
+  expect_part(s, l, GHTTP_LIMIT_PART_TRAILER_SECTION,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+TEST(LimitPart, NothingIsReportedWithoutALimitErrorAndItStaysWithTheError) {
+  GHTTP_Parser * p = nullptr;
+  EXPECT_EQ(ghttp_parser_limit_part(nullptr), GHTTP_LIMIT_PART_NONE);
+  EXPECT_EQ(ghttp_parser_limit_cap(nullptr), GHTTP_LIMIT_NONE);
+  GHTTP_Limits l;
+  ghttp_limits_default(&l);
+  l.max_line_length = 8;
+  ASSERT_EQ(ghttp_parser_create(GHTTP_PARSE_REQUEST, &l, nullptr, &p), GHTTP_OK);
+  EXPECT_EQ(ghttp_parser_limit_part(p), GHTTP_LIMIT_PART_NONE);
+  size_t used;
+  GHTTP_Event ev;
+  std::string ok = "GET / HTTP/1.0\r\n\r\n";
+  // A message that passes leaves nothing behind.
+  GHTTP_Parser * q = nullptr;
+  ASSERT_EQ(ghttp_parser_create(GHTTP_PARSE_REQUEST, nullptr, nullptr, &q), GHTTP_OK);
+  EXPECT_EQ(ghttp_parser_feed(q, ok.data(), ok.size(), &used, &ev), GHTTP_OK);
+  EXPECT_EQ(ghttp_parser_limit_part(q), GHTTP_LIMIT_PART_NONE);
+  EXPECT_EQ(ghttp_parser_limit_cap(q), GHTTP_LIMIT_NONE);
+  ghttp_parser_destroy(q);
+  // A CORRUPT is not a limit.
+  EXPECT_EQ(both("GET / HTTP/1.1\nHost: h\n\n", Options()).part,
+      GHTTP_LIMIT_PART_NONE);
+  // The part stays while the error does.
+  std::string bad = "GET /abcdefgh HTTP/1.1\r\n";
+  EXPECT_EQ(ghttp_parser_feed(p, bad.data(), bad.size(), &used, &ev),
+      GHTTP_ERR_LIMIT);
+  EXPECT_EQ(ghttp_parser_limit_part(p), GHTTP_LIMIT_PART_TARGET);
+  EXPECT_EQ(ghttp_parser_feed(p, ok.data(), ok.size(), &used, &ev),
+      GHTTP_ERR_LIMIT);
+  EXPECT_EQ(ghttp_parser_limit_part(p), GHTTP_LIMIT_PART_TARGET);
+  EXPECT_EQ(ghttp_parser_limit_cap(p), GHTTP_LIMIT_MAX_LINE_LENGTH);
+  ghttp_parser_destroy(p);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

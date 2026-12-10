@@ -114,6 +114,14 @@ inline Parsed parse(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
       if (r != GHTTP_OK) {
         REQUIRE(r != GHTTP_ERR_INVALID && r != GHTTP_ERR_INTERNAL,
             "feed returned an argument or internal error");
+        REQUIRE((r == GHTTP_ERR_LIMIT)
+                == (ghttp_parser_limit_part(p) != GHTTP_LIMIT_PART_NONE),
+            "a limit part without a limit error, or the reverse");
+        if (r == GHTTP_ERR_LIMIT) {
+          // Where a limit was broken must not depend on the split either.
+          t += "LIMIT " + std::to_string(ghttp_parser_limit_part(p)) + " "
+              + std::to_string(ghttp_parser_limit_cap(p)) + "\n";
+        }
         out.result = r;
         failed = true;
         break;

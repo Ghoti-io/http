@@ -114,6 +114,75 @@ typedef enum {
 } GHTTP_Upgrade;
 
 /**
+ * @brief Where in the message a @ref GHTTP_ERR_LIMIT from the parser was found.
+ *
+ * The part is the one the refused byte belongs to, so a server can answer each
+ * with the status RFC 9112 and RFC 9110 call for: a request-target longer than
+ * the server will parse is 414 (RFC 9112 section 3, a MUST), a method longer
+ * than any it implements 501 (section 3, a SHOULD), an oversized header section
+ * a 4xx such as 431 (RFC 9110 section 5.4, RFC 6585 section 5), a body larger
+ * than it will take 413 (RFC 9110 section 15.5.14), and chunk extensions over
+ * its bound "an appropriate 4xx" (RFC 9112 section 7.1.1). The parser decides
+ * none of those statuses; it says where.
+ *
+ * A delimiter counts with the element it ends: the space after the method is
+ * the method's, the space after the target is the target's, and the CRLF that
+ * ends the request line is the element before it. So a method that alone fills
+ * the line is reported as the method however long the target would have been.
+ */
+typedef enum {
+  /** No limit was exceeded: the parser has not failed, or failed otherwise. */
+  GHTTP_LIMIT_PART_NONE = 0,
+  /** The request line's method, and the space that ends it. */
+  GHTTP_LIMIT_PART_METHOD,
+  /** The request line's request-target, and the space that ends it. */
+  GHTTP_LIMIT_PART_TARGET,
+  /**
+   * The rest of a start line: a request line's version and its CRLF, the empty
+   * lines a server skips before a request line (RFC 9112 section 2.2), or any
+   * part of a status line.
+   */
+  GHTTP_LIMIT_PART_START_LINE,
+  /** The header section: a field line, the field count, or its final CRLF. */
+  GHTTP_LIMIT_PART_FIELD_SECTION,
+  /**
+   * The body: a Content-Length over the cap (refused at the head, before any
+   * of it is read), a chunk that would carry the body past the cap, or a body
+   * that runs to the end of the connection past it.
+   */
+  GHTTP_LIMIT_PART_BODY,
+  /**
+   * A chunk-size line's size: too many digits for the line, a size beyond 64
+   * bits, or a size over @ref GHTTP_Limits::max_chunk_size. The `;` that ends
+   * the size is the size's.
+   */
+  GHTTP_LIMIT_PART_CHUNK_SIZE,
+  /** A chunk-size line's extensions (RFC 9112 section 7.1.1). */
+  GHTTP_LIMIT_PART_CHUNK_EXTENSION,
+  /** The trailer section: a field line, the field count, or its final CRLF. */
+  GHTTP_LIMIT_PART_TRAILER_SECTION
+} GHTTP_LimitPart;
+
+/**
+ * @brief Which @ref GHTTP_Limits field a @ref GHTTP_ERR_LIMIT exceeded.
+ *
+ * Named after the member. Two cases have no member of their own and are
+ * reported as the one whose promise they keep: a Content-Length too large for
+ * 64 bits is @ref GHTTP_LIMIT_MAX_BODY_BYTES, and a chunk size too large for
+ * 64 bits is @ref GHTTP_LIMIT_MAX_CHUNK_SIZE.
+ */
+typedef enum {
+  GHTTP_LIMIT_NONE = 0,              ///< No limit was exceeded.
+  GHTTP_LIMIT_MAX_HEAD_BYTES,        ///< GHTTP_Limits::max_head_bytes.
+  GHTTP_LIMIT_MAX_LINE_LENGTH,       ///< GHTTP_Limits::max_line_length.
+  GHTTP_LIMIT_MAX_HEADER_COUNT,      ///< GHTTP_Limits::max_header_count.
+  GHTTP_LIMIT_MAX_TRAILER_BYTES,     ///< GHTTP_Limits::max_trailer_bytes.
+  GHTTP_LIMIT_MAX_TRAILER_COUNT,     ///< GHTTP_Limits::max_trailer_count.
+  GHTTP_LIMIT_MAX_BODY_BYTES,        ///< GHTTP_Limits::max_body_bytes.
+  GHTTP_LIMIT_MAX_CHUNK_SIZE         ///< GHTTP_Limits::max_chunk_size.
+} GHTTP_LimitCap;
+
+/**
  * @brief Create a parser.
  *
  * @param kind Requests or responses.
@@ -180,8 +249,9 @@ GHTTP_API GHTTP_Result ghttp_parser_expect_response_to(
  * @param[out] consumed Receives how many bytes were used.
  * @param[out] event Receives the event.
  * @return GHTTP_OK; GHTTP_ERR_CORRUPT for bytes RFC 9112 forbids or this
- *   library refuses to guess at; GHTTP_ERR_LIMIT for a cap exceeded;
- *   GHTTP_ERR_UNSUPPORTED for an HTTP version other than 1.0 and 1.1;
+ *   library refuses to guess at; GHTTP_ERR_LIMIT for a cap exceeded, which
+ *   cap and where given by @ref ghttp_parser_limit_part and
+ *   @ref ghttp_parser_limit_cap; GHTTP_ERR_UNSUPPORTED for an HTTP version other than 1.0 and 1.1;
  *   GHTTP_ERR_OOM; GHTTP_ERR_INVALID for a NULL argument.
  */
 GHTTP_API GHTTP_Result ghttp_parser_feed(GHTTP_Parser * parser,
@@ -238,6 +308,30 @@ GHTTP_API GHTTP_Framing ghttp_parser_framing(const GHTTP_Parser * parser);
 
 /** @brief Whether the current message is a CONNECT or upgrade. */
 GHTTP_API GHTTP_Upgrade ghttp_parser_upgrade(const GHTTP_Parser * parser);
+
+/**
+ * @brief Where the input broke a limit, once @ref ghttp_parser_feed has
+ * returned GHTTP_ERR_LIMIT.
+ *
+ * Decided by the byte that broke it, so it is the same however the input was
+ * split, and it stays as long as the error does (for the parser's life).
+ *
+ * @param parser The parser; NULL gives @ref GHTTP_LIMIT_PART_NONE.
+ * @return The part, or @ref GHTTP_LIMIT_PART_NONE when the parser has not
+ *   failed with GHTTP_ERR_LIMIT (it has not failed, or failed with another
+ *   error).
+ */
+GHTTP_API GHTTP_LimitPart ghttp_parser_limit_part(const GHTTP_Parser * parser);
+
+/**
+ * @brief Which cap the input broke, once @ref ghttp_parser_feed has returned
+ * GHTTP_ERR_LIMIT; see @ref ghttp_parser_limit_part.
+ *
+ * @param parser The parser; NULL gives @ref GHTTP_LIMIT_NONE.
+ * @return The cap, or @ref GHTTP_LIMIT_NONE when the parser has not failed
+ *   with GHTTP_ERR_LIMIT.
+ */
+GHTTP_API GHTTP_LimitCap ghttp_parser_limit_cap(const GHTTP_Parser * parser);
 
 #ifdef __cplusplus
 }

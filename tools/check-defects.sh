@@ -135,9 +135,69 @@ plant ignore-header-count src/http/parser.c testLimits \
 
 plant ignore-chunk-size-cap src/http/parser.c testLimits \
   'Limits.ChunkSizeIsCappedByTheDeclaredSizeBeforeAnyOfItIsRead' \
-  '  if (size > p->limits.max_chunk_size
-      || size > p->limits.max_body_bytes - p->body_total) {' \
-  '  if (size > p->limits.max_body_bytes - p->body_total) {'
+  '  if (size > p->limits.max_chunk_size) {' \
+  '  if (0) {'
+
+# Which limit and where (GHTTP_LimitPart): one plant per part, each reporting
+# that part as another, so a server would answer it with the wrong status.
+plant limit-method-reported-as-target src/http/parser.c testLimits \
+  'LimitPart.ALongMethodIsTheMethod_Rfc9112_3' \
+  '    case 0:
+      return GHTTP_LIMIT_PART_METHOD;' \
+  '    case 0:
+      return GHTTP_LIMIT_PART_TARGET;'
+
+plant limit-target-reported-as-start-line src/http/parser.c testLimits \
+  'LimitPart.ALongTargetIsTheTarget_Rfc9112_3' \
+  '    case 1:
+      return GHTTP_LIMIT_PART_TARGET;' \
+  '    case 1:
+      return GHTTP_LIMIT_PART_START_LINE;'
+
+plant limit-version-reported-as-target src/http/parser.c testLimits \
+  'LimitPart.TheVersionEmptyLinesBeforeAndAStatusLineAreTheStartLine' \
+  '    default:
+      return GHTTP_LIMIT_PART_START_LINE;
+  }' \
+  '    default:
+      return GHTTP_LIMIT_PART_TARGET;
+  }'
+
+plant limit-field-section-reported-as-start-line src/http/parser.c testLimits \
+  'LimitPart.AFieldLineTheCountAndTheFinalEmptyLineAreTheFieldSection_Rfc9110_5_4' \
+  '  if (c->lines > 0) {
+    return GHTTP_LIMIT_PART_FIELD_SECTION;' \
+  '  if (c->lines > 0) {
+    return GHTTP_LIMIT_PART_START_LINE;'
+
+plant limit-content-length-reported-as-field-section src/http/parser.c testLimits \
+  'LimitPart.AContentLengthAChunkAndACloseDelimitedBodyAreTheBody_Rfc9110_15_5_14' \
+  '    if (length > p->limits.max_body_bytes) {
+      return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);' \
+  '    if (length > p->limits.max_body_bytes) {
+      return over(p, GHTTP_LIMIT_PART_FIELD_SECTION, GHTTP_LIMIT_MAX_BODY_BYTES);'
+
+plant limit-chunk-size-reported-as-body src/http/parser.c testLimits \
+  'LimitPart.TheSizeOfAChunkIsTheChunkSize' \
+  '  if (size > p->limits.max_chunk_size) {
+    return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);' \
+  '  if (size > p->limits.max_chunk_size) {
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_CHUNK_SIZE);'
+
+plant limit-chunk-extension-reported-as-chunk-size src/http/parser.c testLimits \
+  'LimitPart.ChunkExtensionsAreTheChunkExtension_Rfc9112_7_1_1' \
+  '    return over(p, p->sz == SZ_EXT ? GHTTP_LIMIT_PART_CHUNK_EXTENSION
+                                   : GHTTP_LIMIT_PART_CHUNK_SIZE,' \
+  '    return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE,'
+
+plant limit-trailer-section-reported-as-field-section src/http/parser.c testLimits \
+  'LimitPart.TrailerBytesCountAndLinesAreTheTrailerSection' \
+  '  if (trailer) {
+    return GHTTP_LIMIT_PART_TRAILER_SECTION;
+  }' \
+  '  if (trailer) {
+    return GHTTP_LIMIT_PART_FIELD_SECTION;
+  }'
 
 plant split-dependent-crlf src/http/parser.c testSplit \
   'Split.EveryTwoWaySplitGivesTheSameResultAsTheWholeMessage' \

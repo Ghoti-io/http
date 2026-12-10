@@ -65,6 +65,7 @@ typedef struct Collector {
   size_t total;    // every byte consumed, skipped ones included
   size_t line_len; // current line, excluding its CRLF
   size_t lines;    // completed non-empty lines
+  size_t spaces;   // spaces in a request line so far: which element a byte is in
   bool prev_cr;
   bool done;
 } Collector;
@@ -93,7 +94,19 @@ struct GHTTP_Parser {
   size_t body_len;
   bool expect_head;
   bool expect_connect;
+  // Where a GHTTP_ERR_LIMIT was found; NONE unless error is GHTTP_ERR_LIMIT.
+  GHTTP_LimitPart limit_part;
+  GHTTP_LimitCap limit_cap;
 };
+
+// Every GHTTP_ERR_LIMIT the parser returns is made here, so none can leave
+// without saying where it was found (ghttp_parser_feed checks that it did).
+static GHTTP_Result over(
+    GHTTP_Parser * p, GHTTP_LimitPart part, GHTTP_LimitCap cap) {
+  p->limit_part = part;
+  p->limit_cap = cap;
+  return GHTTP_ERR_LIMIT;
+}
 
 GHTTP_Result ghttp_parser_create(GHTTP_ParserKind kind,
     const GHTTP_Limits * limits, const GHTTP_Allocator * allocator,
@@ -160,8 +173,35 @@ static void collector_reset(Collector * c) {
   c->total = 0;
   c->line_len = 0;
   c->lines = 0;
+  c->spaces = 0;
   c->prev_cr = false;
   c->done = false;
+}
+
+// Which part of a head or a trailer section the byte @p b, about to be
+// gathered, belongs to. A delimiter counts with the element it ends.
+static GHTTP_LimitPart collect_part(
+    const GHTTP_Parser * p, bool trailer, unsigned char b) {
+  const Collector * c = &p->col;
+  if (trailer) {
+    return GHTTP_LIMIT_PART_TRAILER_SECTION;
+  }
+  if (c->lines > 0) {
+    return GHTTP_LIMIT_PART_FIELD_SECTION;
+  }
+  if (p->kind == GHTTP_PARSE_RESPONSE
+      || (c->line_len == 0 && (b == '\r' || b == '\n' || c->prev_cr))) {
+    // A status line, or an empty line before the request line.
+    return GHTTP_LIMIT_PART_START_LINE;
+  }
+  switch (c->spaces) {
+    case 0:
+      return GHTTP_LIMIT_PART_METHOD;
+    case 1:
+      return GHTTP_LIMIT_PART_TARGET;
+    default:
+      return GHTTP_LIMIT_PART_START_LINE;
+  }
 }
 
 static GHTTP_Result collector_put(GHTTP_Parser * p, char b) {
@@ -189,10 +229,14 @@ static GHTTP_Result collect(GHTTP_Parser * p, const unsigned char * in,
   size_t max_fields =
       trailer ? p->limits.max_trailer_count : p->limits.max_header_count;
   size_t start_lines = trailer ? 0 : 1; // a head's first line is not a field
+  GHTTP_LimitCap total_cap =
+      trailer ? GHTTP_LIMIT_MAX_TRAILER_BYTES : GHTTP_LIMIT_MAX_HEAD_BYTES;
+  GHTTP_LimitCap count_cap =
+      trailer ? GHTTP_LIMIT_MAX_TRAILER_COUNT : GHTTP_LIMIT_MAX_HEADER_COUNT;
   while (*used < len && !c->done) {
     unsigned char b = in[(*used)++];
     if (++c->total > max_total) {
-      return GHTTP_ERR_LIMIT;
+      return over(p, collect_part(p, trailer, b), total_cap);
     }
     if (b == '\0') {
       return GHTTP_ERR_CORRUPT;
@@ -218,7 +262,8 @@ static GHTTP_Result collect(GHTTP_Parser * p, const unsigned char * in,
       }
       c->lines++;
       if (c->lines - start_lines > max_fields && c->lines > start_lines) {
-        return GHTTP_ERR_LIMIT;
+        return over(p, trailer ? GHTTP_LIMIT_PART_TRAILER_SECTION
+                               : GHTTP_LIMIT_PART_FIELD_SECTION, count_cap);
       }
       c->line_len = 0;
       if ((r = collector_put(p, '\n')) != GHTTP_OK) {
@@ -236,8 +281,12 @@ static GHTTP_Result collect(GHTTP_Parser * p, const unsigned char * in,
     if (b == '\n') {
       return GHTTP_ERR_CORRUPT; // a bare LF
     }
-    if (++c->line_len > p->limits.max_line_length) {
-      return GHTTP_ERR_LIMIT;
+    if (c->line_len + 1 > p->limits.max_line_length) {
+      return over(p, collect_part(p, trailer, b), GHTTP_LIMIT_MAX_LINE_LENGTH);
+    }
+    c->line_len++;
+    if (b == ' ' && c->lines == 0 && !trailer) {
+      c->spaces++;
     }
     if ((r = collector_put(p, (char)b)) != GHTTP_OK) {
       return r;
@@ -401,6 +450,11 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
 
   r = (p->kind == GHTTP_PARSE_REQUEST) ? ghttp_request_validate(p->request)
                                        : ghttp_response_validate(p->response);
+  if (r == GHTTP_ERR_LIMIT) {
+    // The one limit validation finds (ghttp_framing_from_headers): a
+    // Content-Length too large for 64 bits, so past any body cap.
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  }
   if (r != GHTTP_OK) {
     return r;
   }
@@ -450,7 +504,7 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
     p->sz_line_len = 0;
   } else if (hf == GHTTP_HF_LENGTH) {
     if (length > p->limits.max_body_bytes) {
-      return GHTTP_ERR_LIMIT;
+      return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
     }
     p->framing = GHTTP_FRAMING_LENGTH;
     p->remaining = length;
@@ -525,14 +579,19 @@ static GHTTP_Result chunk_size_byte(GHTTP_Parser * p, unsigned char c) {
     return GHTTP_OK;
   }
   if (++p->sz_line_len > p->limits.max_line_length) {
-    return GHTTP_ERR_LIMIT;
+    // The ";" that ends the size is the size's.
+    return over(p, p->sz == SZ_EXT ? GHTTP_LIMIT_PART_CHUNK_EXTENSION
+                                   : GHTTP_LIMIT_PART_CHUNK_SIZE,
+        GHTTP_LIMIT_MAX_LINE_LENGTH);
   }
   switch (p->sz) {
     case SZ_DIGITS: {
       int d = hex_value(c);
       if (d >= 0) {
         if (p->chunk_size > (UINT64_MAX >> 4)) {
-          return GHTTP_ERR_LIMIT;
+          // Beyond 64 bits, so beyond any chunk cap.
+          return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE,
+              GHTTP_LIMIT_MAX_CHUNK_SIZE);
         }
         p->chunk_size = (p->chunk_size << 4) | (uint64_t)d;
         p->sz_digits++;
@@ -569,9 +628,14 @@ static GHTTP_Result chunk_line_done(GHTTP_Parser * p) {
     p->state = ST_TRAILERS;
     return GHTTP_OK;
   }
-  if (size > p->limits.max_chunk_size
-      || size > p->limits.max_body_bytes - p->body_total) {
-    return GHTTP_ERR_LIMIT;
+  // A chunk that alone carries the body past its cap is the body's limit
+  // (413), whatever the chunk cap; one within the body cap but over the chunk
+  // cap is the chunk size's.
+  if (size > p->limits.max_body_bytes - p->body_total) {
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  }
+  if (size > p->limits.max_chunk_size) {
+    return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
   }
   p->remaining = size;
   p->state = ST_CHUNK_DATA;
@@ -659,7 +723,7 @@ static GHTTP_Result feed_inner(GHTTP_Parser * p, const unsigned char * in,
         // bytes handed out before the error do not depend on the split.
         uint64_t room = p->limits.max_body_bytes - p->body_total;
         if (room == 0) {
-          return GHTTP_ERR_LIMIT;
+          return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
         }
         size_t take = avail;
         if ((uint64_t)take > room) {
@@ -734,6 +798,9 @@ GHTTP_Result ghttp_parser_feed(GHTTP_Parser * p, const void * data, size_t len,
   size_t used = 0;
   GHTTP_Event ev = GHTTP_EVENT_NEED_MORE;
   GHTTP_Result r = feed_inner(p, data, len, &used, &ev);
+  if (r == GHTTP_ERR_LIMIT && p->limit_part == GHTTP_LIMIT_PART_NONE) {
+    r = GHTTP_ERR_INTERNAL; // a limit that did not say where: a bug here
+  }
   if (r != GHTTP_OK) {
     p->error = r;
     return r;
@@ -802,4 +869,13 @@ GHTTP_Framing ghttp_parser_framing(const GHTTP_Parser * p) {
 
 GHTTP_Upgrade ghttp_parser_upgrade(const GHTTP_Parser * p) {
   return p ? p->upgrade : GHTTP_UPGRADE_NONE;
+}
+
+GHTTP_LimitPart ghttp_parser_limit_part(const GHTTP_Parser * p) {
+  return (p && p->error == GHTTP_ERR_LIMIT) ? p->limit_part
+                                            : GHTTP_LIMIT_PART_NONE;
+}
+
+GHTTP_LimitCap ghttp_parser_limit_cap(const GHTTP_Parser * p) {
+  return (p && p->error == GHTTP_ERR_LIMIT) ? p->limit_cap : GHTTP_LIMIT_NONE;
 }

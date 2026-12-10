@@ -31,7 +31,10 @@ refused with `GHTTP_ERR_CORRUPT` for:
 Every unbounded quantity (head size, line length, field count, body size, chunk
 size, trailer size and count) is capped by `GHTTP_Limits`. Exceeding a cap is
 `GHTTP_ERR_LIMIT` at the same input byte however the input is split; nothing is
-ever truncated.
+ever truncated. The parser then says which cap and which part of the message
+(method, target, the rest of the start line, field section, body, chunk size,
+chunk extension, trailer section), which is what a server needs to answer 501,
+414, 431 or 413 as RFC 9112 and RFC 9110 ask.
 
 ## HTTP/2
 
@@ -145,7 +148,10 @@ feeds three bytes at a time and answers with the writer.
   `ghttp_parser_trailers()`), or `NEED_MORE`. Call again with what is left until
   `NEED_MORE`. Bytes after a message's end begin the next message.
 - Any error other than `GHTTP_ERR_INVALID` ends the stream: the parser keeps
-  returning it, and the connection should be closed.
+  returning it, and the connection should be closed. After `GHTTP_ERR_LIMIT`,
+  `ghttp_parser_limit_part()` and `ghttp_parser_limit_cap()` say where and which
+  cap ([documentation/rfc9112.md](documentation/rfc9112.md), "Limits", maps
+  each part to the status the RFCs point to).
 - `ghttp_parser_finish()` is the peer closing. A response body that has no
   length ends there; anywhere else it is `GHTTP_ERR_CORRUPT`, because a
   truncated body is never reported as a complete one.
@@ -183,7 +189,8 @@ make -C libs/http test PREFIX="$PWD/.local"
 symbol carries the version namespace), `check-aliasing`, and `check-defects`,
 `check-hpack-tables` (the generated HPACK tables are what RFC 7541 says),
 `check-defects`, which plants defects in a copy of the source (accepting
-Content-Length with Transfer-Encoding, ignoring a limit twice, a result that
+Content-Length with Transfer-Encoding, ignoring a limit twice, a limit reported
+as the wrong part of the message (once for each part), a result that
 depends on where the input was split, an HTTP/2 flow-control off by one, an
 unbounded CONTINUATION run, an HPACK table-size update not enforced, a skipped
 stream-state check, an unmasked WebSocket frame accepted, UTF-8 not carried across
