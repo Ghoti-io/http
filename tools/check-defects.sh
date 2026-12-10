@@ -768,6 +768,22 @@ plant ws-h2-target-not-checked-up-front src/http/ws_handshake.c testWs_h2 \
   '  if (0) {
     // An Extended CONNECT'"'"'s target is a :path'
 
+# The two-step GOAWAY (RFC 9113 section 6.8): the announcement carries the real
+# last stream id instead of 2^31-1, and holds the server to it, so a stream the
+# client opened before it saw the frame is refused.
+plant h2-announcement-sends-the-real-id src/http/h2conn.c testH2conn \
+  'H2GracefulGoaway.TheAnnouncementNamesTheHighestIdAndNoError_Section6_8' \
+  '  GHTTP_Result r = ghttp_h2_write_goaway(c->out, GHTTP_H2_MAX_STREAM_ID,
+      GHTTP_H2_NO_ERROR, debug, debug_len);' \
+  '  uint32_t planted_last = goaway_id(c);
+  GHTTP_Result r = ghttp_h2_write_goaway(c->out, planted_last,
+      GHTTP_H2_NO_ERROR, debug, debug_len);'
+
+plant h2-announcement-holds-the-real-id src/http/h2conn.c testH2conn \
+  'H2GracefulGoaway.AStreamInFlightIsAcceptedThenTheRealIdIsSentAndLaterStreamsAreRefused_Section6_8' \
+  '  c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;' \
+  '  c->goaway_sent_last = c->last_peer_id;'
+
 # The generated HPACK tables are checked against the RFC by a gate of their
 # own, not by a unit test: plant a changed Huffman code in a copy and require
 # that gate to fail (and to pass on the copy before it).

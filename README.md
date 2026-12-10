@@ -54,7 +54,11 @@ not, and the extension seams. Extended CONNECT (RFC 8441) is there too: a server
 that sets `GHTTP_H2Limits::enable_connect_protocol` sends
 `SETTINGS_ENABLE_CONNECT_PROTOCOL` and accepts a CONNECT with a `:protocol`,
 which the codec validates and reports and never interprets; a CONNECT stream is
-a tunnel whose DATA is opaque.
+a tunnel whose DATA is opaque. A server shuts a connection down gracefully in
+the two steps of RFC 9113 section 6.8: `ghttp_h2_conn_announce_shutdown()`
+sends GOAWAY with the last stream id 2^31-1, so requests already in flight are
+still taken, and `ghttp_h2_conn_shutdown()`, a round trip later, names the real
+last stream.
 
 ## WebSocket
 
@@ -179,8 +183,22 @@ again.
 
 ## Building
 
+[cutil](https://github.com/Ghoti-io/cutil),
+[security](https://github.com/Ghoti-io/security) and
+[compress](https://github.com/Ghoti-io/compress) must already be installed
+where pkg-config can see them. A dependency it cannot find is a hard error
+naming the fix.
+
 ```bash
-./bootstrap.sh                                  # at the workspace root
+make
+make test
+sudo make install
+```
+
+From the parent of a suite checkout, which installs the dependencies first:
+
+```bash
+./suite/install.sh
 export PKG_CONFIG_PATH="$PWD/.local/share/pkgconfig"
 make -C libs/http test PREFIX="$PWD/.local"
 ```
@@ -196,7 +214,8 @@ unbounded CONTINUATION run, an HPACK table-size update not enforced, a skipped
 stream-state check, an unmasked WebSocket frame accepted, UTF-8 not carried across
 fragments, a fragmented control frame allowed, an inflate bomb limit off, a setting
 accepted from a client, a `:protocol` without the setting, a tunnel that ignores
-END_STREAM, a handshake key accepted over HTTP/2) and
+END_STREAM, a handshake key accepted over HTTP/2, a graceful-shutdown GOAWAY that
+names the real last stream first) and
 requires the tests to go red for each, and
 `check-oracle`, which parses a generated corpus (valid and invalid) with this
 library and with llhttp, h11 and Go's net/http in one pinned container image

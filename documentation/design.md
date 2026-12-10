@@ -56,3 +56,37 @@ section, body, chunk size, chunk extension, trailer section) and
 - *The parser chooses no status.* Statuses are a server's policy (whether a
   long status line from an upstream is a 502, whether a trailer section is a
   431 or a 400); the parser reports facts a status can be chosen from.
+
+## A graceful HTTP/2 shutdown in two steps
+
+**Need.** RFC 9113 section 6.8: "A server that is attempting to gracefully
+shut down a connection SHOULD send an initial GOAWAY frame with the last
+stream identifier set to 2^31-1 and a NO_ERROR code", then, after at least
+one round-trip time, "another GOAWAY frame with an updated last stream
+identifier". A single GOAWAY naming the highest stream accepted so far loses
+any request the client sent before the frame reached it.
+
+**Provided.** `ghttp_h2_conn_announce_shutdown()` sends the first frame and
+refuses nothing. `ghttp_h2_conn_shutdown()` is the second: it names the
+highest stream actually accepted, and streams above it are refused with
+REFUSED_STREAM, so the client may retry them elsewhere.
+
+**Decisions.**
+
+- *The codec takes the two steps; the caller times them.* The codec has no
+  clock. The round trip is the caller's to measure, with a PING sent after the
+  announcement (`ghttp_h2_conn_ping()`); its acknowledgement arrives as
+  `GHTTP_H2_EVENT_PING_ACK`. A caller should also bound the wait, since a peer
+  need not answer promptly.
+- *The id never rises, so nothing new was needed for the second step.* The
+  rule `ghttp_h2_conn_shutdown()` already kept (a GOAWAY never names more than
+  the one before) gives the real last stream after an announcement of
+  2^31-1, and a connection error in between sends the real id too.
+- *Refused where it cannot mean what it says.* After any GOAWAY the
+  announcement would raise the last stream id, which section 6.8 forbids, so
+  it is `GHTTP_ERR_INVALID`. At a client too: the section describes it for a
+  server, and a client here has no streams of the peer's to wait for, since
+  push is never enabled.
+- *Its debug data fits the peer's frame size.* A frame over the peer's
+  SETTINGS_MAX_FRAME_SIZE is an error to it (section 4.2), so longer debug
+  data is refused rather than sent.

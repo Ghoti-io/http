@@ -2265,6 +2265,114 @@ TEST(H2Client, AStatusThatIsNotThreeDigitsIsMalformed_Section8_3_2) {
 }
 
 
+// ---- Graceful shutdown in two steps: RFC 9113 section 6.8 ---------------------------
+//
+// "A server that is attempting to gracefully shut down a connection SHOULD send an
+// initial GOAWAY frame with the last stream identifier set to 2^31-1 and a NO_ERROR
+// code ... After allowing time for any in-flight stream creation (at least one
+// round-trip time), the server MAY send another GOAWAY frame with an updated last
+// stream identifier."
+
+TEST(H2GracefulGoaway, TheAnnouncementNamesTheHighestIdAndNoError_Section6_8) {
+  OpenServer o;
+  o.request(1);
+  ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, "drain", 5), GHTTP_OK);
+  auto fs = o.wrote();
+  ASSERT_EQ(fs.size(), 1u);
+  EXPECT_EQ(fs[0].type, GHTTP_H2_GOAWAY);
+  EXPECT_EQ(fs[0].stream, 0u);
+  EXPECT_EQ(fs[0].u32at(0), 0x7fffffffu) << "2^31-1, not the real last stream";
+  EXPECT_EQ(fs[0].u32at(4), static_cast<uint32_t>(GHTTP_H2_NO_ERROR));
+  EXPECT_EQ(fs[0].payload.substr(8), "drain");
+}
+
+TEST(H2GracefulGoaway, AStreamInFlightIsAcceptedThenTheRealIdIsSentAndLaterStreamsAreRefused_Section6_8) {
+  OpenServer o;
+  o.request(1);
+  ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_OK);
+  // The round trip that section 6.8 waits for: a PING after the announcement.
+  ASSERT_EQ(ghttp_h2_conn_ping(o.s.c, reinterpret_cast<const uint8_t *>("drain-rt")), GHTTP_OK);
+  auto first = o.wrote();
+  ASSERT_EQ(goaway_lasts(first), (std::vector<uint32_t>{0x7fffffffu}));
+  ASSERT_EQ(first.size(), 2u);
+  EXPECT_EQ(first[1].type, GHTTP_H2_PING);
+  // The client opened stream 3 before it saw the GOAWAY: it is processed.
+  auto ev = o.request(3);
+  ASSERT_EQ(ev.size(), 1u);
+  EXPECT_TRUE(has_prefix(ev[0], "HEADERS 3")) << ev[0];
+  // The PING comes back: one round trip has passed, and the real id goes out.
+  EXPECT_EQ(o.feed(ping("drain-rt", true)), (Events{"PING_ACK drain-rt"}));
+  ASSERT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0), GHTTP_OK);
+  auto second = o.wrote();
+  EXPECT_EQ(goaway_lasts(second), (std::vector<uint32_t>{3})) << "the last stream accepted";
+  EXPECT_EQ(goaway_code(second), static_cast<int>(GHTTP_H2_NO_ERROR));
+  // Anything later was not processed and may be retried elsewhere.
+  EXPECT_EQ(o.request(5), (Events{"STREAM_ERROR 5 REFUSED_STREAM"}));
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  // Both accepted streams can still be answered.
+  GHTTP_Response * r = make_response();
+  EXPECT_EQ(ghttp_h2_conn_send_response(o.s.c, 1, r, 1), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_send_response(o.s.c, 3, r, 1), GHTTP_OK);
+  ghttp_response_destroy(r);
+}
+
+TEST(H2GracefulGoaway, AConnectionErrorAfterTheAnnouncementNamesTheRealLastStream_Section6_8) {
+  OpenServer o;
+  o.request(1);
+  ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_OK);
+  o.request(3);
+  o.feed(window_update(0, 0));
+  ASSERT_EQ(o.s.result, GHTTP_ERR_CORRUPT);
+  EXPECT_EQ(goaway_lasts(o.wrote()), (std::vector<uint32_t>{0x7fffffffu, 3}))
+      << "lower than the announcement, never higher";
+}
+
+TEST(H2GracefulGoaway, TheAnnouncementIsRefusedWhereItWouldRaiseTheIdOrHasNoMeaning) {
+  {
+    // After a GOAWAY with a real id, 2^31-1 would raise it (section 6.8).
+    OpenServer o;
+    o.request(1);
+    ASSERT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0), GHTTP_OK);
+    o.wrote();
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_ERR_INVALID);
+    EXPECT_TRUE(o.wrote().empty());
+  }
+  {
+    // A second announcement.
+    OpenServer o;
+    ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_OK);
+    o.wrote();
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_ERR_INVALID);
+    EXPECT_TRUE(o.wrote().empty());
+  }
+  {
+    // A client: no streams of the server's to wait for (push is never enabled).
+    Side c(GHTTP_H2_CLIENT);
+    c.feed(settings({}));
+    c.mark();
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(c.c, nullptr, 0), GHTTP_ERR_INVALID);
+    EXPECT_TRUE(c.frames_since_mark().empty());
+  }
+  {
+    // Debug data larger than the peer's SETTINGS_MAX_FRAME_SIZE allows (4.2).
+    OpenServer o;
+    std::string big(16384 - 8 + 1, 'd');
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, big.data(), big.size()),
+        GHTTP_ERR_INVALID);
+    EXPECT_TRUE(o.wrote().empty());
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, big.data(), big.size() - 1),
+        GHTTP_OK) << "exactly a frame's worth";
+    EXPECT_EQ(o.wrote().size(), 1u);
+  }
+  EXPECT_EQ(ghttp_h2_conn_announce_shutdown(nullptr, nullptr, 0), GHTTP_ERR_INVALID);
+  {
+    // A failed connection reports its error.
+    OpenServer o;
+    o.feed(window_update(0, 0));
+    EXPECT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_ERR_CORRUPT);
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

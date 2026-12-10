@@ -30,7 +30,7 @@
  *
  * `make check-symbols` fails if an exported symbol is missing from this list.
  *
- * See CONVENTIONS.md section 4.
+ * The token, and the macro that applies it, are in libver.h.
  */
 
 #ifndef GHOTI_IO_GHTTP_NAMESPACE_H
@@ -121,6 +121,7 @@
 #define ghttp_buffer_destroy GHOTIIO_HTTP(ghttp_buffer_destroy)
 #define ghttp_buffer_erase GHOTIIO_HTTP(ghttp_buffer_erase)
 #define ghttp_buffer_size GHOTIIO_HTTP(ghttp_buffer_size)
+#define ghttp_h2_conn_announce_shutdown GHOTIIO_HTTP(ghttp_h2_conn_announce_shutdown)
 #define ghttp_h2_conn_can_open_stream GHOTIIO_HTTP(ghttp_h2_conn_can_open_stream)
 #define ghttp_h2_conn_can_send_extended_connect GHOTIIO_HTTP(ghttp_h2_conn_can_send_extended_connect)
 #define ghttp_h2_conn_connection_recv_window GHOTIIO_HTTP(ghttp_h2_conn_connection_recv_window)

@@ -503,6 +503,34 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_reset_stream(
 GHTTP_API GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * conn, const uint8_t data[8]);
 
 /**
+ * Announce a graceful shutdown (a server): GOAWAY with the last stream id
+ * 2^31-1 and NO_ERROR, the first of the two GOAWAY frames RFC 9113 section 6.8
+ * describes. It tells the client to open no more streams, and refuses none:
+ * a stream the client opened before the frame reached it is accepted as
+ * before.
+ *
+ * The second step is ghttp_h2_conn_shutdown(), which names the last stream
+ * actually accepted. Section 6.8 asks for at least one round-trip time in
+ * between: send a PING (ghttp_h2_conn_ping()) after this, and call
+ * ghttp_h2_conn_shutdown() when its acknowledgement arrives
+ * (GHTTP_H2_EVENT_PING_ACK) or when the caller's own bound on waiting for it
+ * runs out. Streams the client opens after the second GOAWAY are refused with
+ * REFUSED_STREAM. A connection error in between sends a GOAWAY with the real
+ * id as well.
+ *
+ * @param debug Additional debug data for the frame, or NULL with @p debug_len 0.
+ * @return GHTTP_OK. GHTTP_ERR_INVALID for a NULL connection, a client (only a
+ *   server has streams of the peer's to wait for; a client ends with
+ *   ghttp_h2_conn_shutdown()), after any GOAWAY has been sent (a second
+ *   announcement would raise the last stream id, which section 6.8 forbids),
+ *   or for debug data longer than the peer's SETTINGS_MAX_FRAME_SIZE less
+ *   the 8 octets before it. The connection's error if
+ *   it has failed; GHTTP_ERR_OOM.
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_announce_shutdown(
+    GHTTP_H2Conn * conn, const void * debug, size_t debug_len);
+
+/**
  * Send GOAWAY with the highest peer-initiated stream accepted so far. Streams
  * the peer opens after it are refused. The connection stays usable for what is
  * in flight; the caller closes it when that is done. The last stream id of a

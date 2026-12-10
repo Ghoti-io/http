@@ -1938,6 +1938,39 @@ GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * c, const uint8_t data[8]) {
   return GHTTP_OK;
 }
 
+GHTTP_Result ghttp_h2_conn_announce_shutdown(
+    GHTTP_H2Conn * c, const void * debug, size_t debug_len) {
+  if (!c) {
+    return GHTTP_ERR_INVALID;
+  }
+  if (c->failed != GHTTP_OK) {
+    return c->failed;
+  }
+  // Section 6.8 describes the announcement for a server, and only a server has
+  // peer-initiated streams to wait for here (push is never enabled). After any
+  // GOAWAY it would raise the last stream id, which the section forbids.
+  // A frame larger than the peer's SETTINGS_MAX_FRAME_SIZE is an error to it
+  // (section 4.2), so the debug data has to fit the peer's limit.
+  if (c->role != GHTTP_H2_SERVER || c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 8) {
+    return GHTTP_ERR_INVALID;
+  }
+  GHTTP_Result r = ghttp_h2_write_goaway(c->out, GHTTP_H2_MAX_STREAM_ID,
+      GHTTP_H2_NO_ERROR, debug, debug_len);
+  if (r == GHTTP_ERR_OOM) {
+    return oom(c);
+  }
+  if (r != GHTTP_OK) {
+    return r;
+  }
+  // Every stream id is at or below it, so streams the client opened before it
+  // saw the frame are still accepted; ghttp_h2_conn_shutdown() later names
+  // the real last one (goaway_id() takes the lower of the two).
+  c->goaway_sent = true;
+  c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;
+  return GHTTP_OK;
+}
+
 GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * c, uint32_t error_code,
     const void * debug, size_t debug_len) {
   if (!c) {
