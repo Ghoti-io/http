@@ -14,6 +14,8 @@
 
 #include "test_helpers.h"
 #include "h2_helpers.h"
+#include "failing_allocator.h"
+#include "../../src/http/h2_internal.h"
 
 using namespace ghttptest;
 
@@ -1754,12 +1756,21 @@ TEST(H2Goaway, ShutdownDebugDataMustFitThePeersFrameSize_Section4_2) {
     ASSERT_EQ(fs.size(), 1u);
     EXPECT_EQ(fs[0].payload.size(), 16384u);
   }
-  {
-    // A peer that accepts larger frames accepts a longer GOAWAY.
+  for (int announce = 0; announce < 2; announce++) {
+    // A peer that accepts larger frames accepts a longer GOAWAY, to the octet:
+    // 20000 less the 8 octets of last id and code.
     OpenServer o(limits(), {{GHTTP_H2_SETTINGS_MAX_FRAME_SIZE, 20000}});
-    std::string big(16384 - 8 + 1, 'd');
-    EXPECT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, big.data(), big.size()),
-        GHTTP_OK);
+    auto send = [&](size_t n) {
+      std::string d(n, 'd');
+      return announce ? ghttp_h2_conn_announce_shutdown(o.s.c, d.data(), d.size())
+                      : ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, d.data(), d.size());
+    };
+    EXPECT_EQ(send(19993), GHTTP_ERR_INVALID) << announce;
+    EXPECT_TRUE(o.wrote().empty());
+    EXPECT_EQ(send(19992), GHTTP_OK) << announce;
+    auto fs = o.wrote();
+    ASSERT_EQ(fs.size(), 1u);
+    EXPECT_EQ(fs[0].payload.size(), 20000u);
   }
 }
 
@@ -2235,7 +2246,12 @@ TEST(H2FlowReceive, CreditAfterTheRemoteEndedIsReturnedToTheConnectionAndNotTheS
 
 TEST(H2FlowReceive, ConsumingOnAStreamThatIsGoneIsAHarmlessNoOp) {
   FlowServer o(limits());
-  EXPECT_EQ(ghttp_h2_conn_consume(o.s.c, 99, 5), GHTTP_OK);
+  o.feed(rst(1, GHTTP_H2_CANCEL));
+  o.wrote();
+  EXPECT_EQ(ghttp_h2_conn_consume(o.s.c, 1, 5), GHTTP_OK);
+  EXPECT_TRUE(o.wrote().empty());
+  // One that never existed is not gone: it is the caller's mistake.
+  EXPECT_EQ(ghttp_h2_conn_consume(o.s.c, 99, 5), GHTTP_ERR_INVALID);
   EXPECT_TRUE(o.wrote().empty());
 }
 
@@ -2554,12 +2570,202 @@ TEST(H2SplitCredit, EachCountIsBoundedByWhatWasReceivedAndARefusalChangesNothing
   EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 1), GHTTP_ERR_INVALID);
   EXPECT_EQ(ghttp_h2_conn_consume_connection(nullptr, 1, 0), GHTTP_ERR_INVALID);
   EXPECT_EQ(ghttp_h2_conn_consume_stream(nullptr, 1, 0), GHTTP_ERR_INVALID);
-  // A stream that is gone: its connection credit went back when it closed.
-  EXPECT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 99, 5), GHTTP_OK);
-  EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 99, 5), GHTTP_OK);
 }
 
-TEST(H2SplitCredit, OneUnreadBodyDoesNotStallTheOtherStreams_E1) {
+namespace {
+
+using Consume = GHTTP_Result (*)(GHTTP_H2Conn *, uint32_t, size_t);
+const Consume consumes[] = {ghttp_h2_conn_consume, ghttp_h2_conn_consume_connection,
+    ghttp_h2_conn_consume_stream};
+
+GHTTP_H2RecvAccounting accounting(GHTTP_H2Conn * c, uint32_t id = 0) {
+  GHTTP_H2RecvAccounting a{};
+  EXPECT_TRUE(ghttp_h2_conn_recv_accounting(c, id, &a));
+  return a;
+}
+
+/** window + credit not yet sent + credit held is what was configured. */
+void expect_balanced(GHTTP_H2Conn * c, uint32_t id = 0) {
+  GHTTP_H2RecvAccounting a = accounting(c, id);
+  EXPECT_EQ(static_cast<uint64_t>(a.window) + a.unreturned + a.held, a.configured)
+      << "stream " << id << ": window " << a.window << " unsent " << a.unreturned
+      << " held " << a.held;
+}
+
+} // namespace
+
+// Credit is returned only for a stream that existed: stream 0, an even id
+// (push is never enabled, so only odd streams carry DATA) and a stream never
+// opened are the caller's mistake. A stream that existed and closed is OK,
+// with nothing to return.
+TEST(H2SplitCredit, StreamZeroAnEvenIdAndAStreamNeverOpenedAreRefused) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  FlowServer o(l);
+  o.feed(data(1, "abc"));
+  o.request(5, request_list("POST", "/"), END_HEADERS);  // 3 is skipped, so closed
+  o.wrote();
+  for (Consume f : consumes) {
+    EXPECT_EQ(f(o.s.c, 0, 0), GHTTP_ERR_INVALID);
+    EXPECT_EQ(f(o.s.c, 2, 0), GHTTP_ERR_INVALID);
+    EXPECT_EQ(f(o.s.c, 4, 0), GHTTP_ERR_INVALID);
+    EXPECT_EQ(f(o.s.c, 7, 0), GHTTP_ERR_INVALID) << "idle: never opened";
+    EXPECT_EQ(f(o.s.c, 0x7fffffffu, 0), GHTTP_ERR_INVALID);
+    EXPECT_EQ(f(o.s.c, 3, 5), GHTTP_OK) << "closed when 5 was opened";
+    EXPECT_EQ(f(o.s.c, 5, 0), GHTTP_OK);
+  }
+  EXPECT_TRUE(o.wrote().empty());
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  {
+    // At a client: its own streams carry the responses; stream 0 is still no
+    // stream, and one it has not opened yet is idle.
+    GHTTP_H2Limits m = limits();
+    m.manual_flow_control = 1;
+    Side cl(GHTTP_H2_CLIENT, &m);
+    cl.feed(settings({}) + settings_ack());
+    GHTTP_Request * r;
+    ASSERT_EQ(ghttp_request_create(nullptr, &r), GHTTP_OK);
+    uint32_t id;
+    ASSERT_EQ(ghttp_h2_conn_send_request(cl.c, r, "https", 1, &id), GHTTP_OK);
+    ghttp_request_destroy(r);
+    for (Consume f : consumes) {
+      EXPECT_EQ(f(cl.c, 0, 0), GHTTP_ERR_INVALID);
+      EXPECT_EQ(f(cl.c, 2, 0), GHTTP_ERR_INVALID);
+      EXPECT_EQ(f(cl.c, 3, 0), GHTTP_ERR_INVALID) << "not opened yet";
+      EXPECT_EQ(f(cl.c, 1, 0), GHTTP_OK);
+    }
+  }
+}
+
+// A stream reset while its credit is held: the connection credit still held
+// goes back once, when the stream closes, and the consumes that follow find a
+// closed stream and return nothing more. Checked by the accounting itself.
+TEST(H2SplitCredit, AStreamResetWhileItsCreditIsHeldGivesNothingTwice) {
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  FlowServer o(l);
+  for (int i = 0; i < 4; i++) o.feed(data(1, std::string(10000, 'x')));
+  ASSERT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 10000), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 5000), GHTTP_OK);
+  expect_balanced(o.s.c);
+  expect_balanced(o.s.c, 1);
+  EXPECT_EQ(accounting(o.s.c).held, 30000u);
+  o.wrote();
+  o.feed(rst(1, GHTTP_H2_CANCEL));
+  EXPECT_EQ(window_updates_for(o.wrote(), 0), 40000u) << "the 30000 still held join the 10000";
+  GHTTP_H2RecvAccounting after = accounting(o.s.c);
+  EXPECT_EQ(after.held, 0u);
+  expect_balanced(o.s.c);
+  // Both halves again, and both together: nothing moves.
+  EXPECT_EQ(ghttp_h2_conn_consume_connection(o.s.c, 1, 30000), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_consume_stream(o.s.c, 1, 35000), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_consume(o.s.c, 1, 40000), GHTTP_OK);
+  EXPECT_TRUE(o.wrote().empty());
+  GHTTP_H2RecvAccounting again = accounting(o.s.c);
+  EXPECT_EQ(again.window, after.window);
+  EXPECT_EQ(again.unreturned, after.unreturned);
+  expect_balanced(o.s.c);
+}
+
+namespace {
+
+GHTTP_Result feed_all(GHTTP_H2Conn * c, const std::string & b) {
+  size_t off = 0;
+  for (;;) {
+    size_t used = 0;
+    GHTTP_H2Event ev;
+    GHTTP_Result r = ghttp_h2_conn_feed(c, b.data() + off, b.size() - off, &used, &ev);
+    if (r != GHTTP_OK) return r;
+    off += used;
+    if (ev.type == GHTTP_H2_EVENT_NEED_MORE) return GHTTP_OK;
+  }
+}
+
+enum class OomOp { Announce, ConsumeConnection, ConsumeStream };
+
+struct OomRun {
+  bool setup = false;  // the connection reached the call
+  size_t before = 0;   // allocation requests before the call
+  size_t after = 0;
+  GHTTP_Result r = GHTTP_OK;
+  GHTTP_Result conn = GHTTP_OK;  // ghttp_h2_conn_error afterwards
+  size_t live = 0;     // blocks left after destroy
+};
+
+/**
+ * A server with 40000 octets held on stream 1 and @p pings PINGs queued
+ * (undrained, so the call's frame must grow the output at some count), then
+ * the call, with allocation requests from @p fail_at on refused.
+ */
+OomRun oom_run(OomOp op, size_t pings, size_t fail_at) {
+  FailingAllocator fa(fail_at, 0);
+  GHTTP_H2Limits l = limits();
+  l.manual_flow_control = 1;
+  OomRun out;
+  GHTTP_H2Conn * c = nullptr;
+  if (ghttp_h2_conn_create(fa.get(), GHTTP_H2_SERVER, &l, &c) == GHTTP_OK) {
+    Block blk;
+    std::string in = client_open() + settings_ack()
+        + headers(1, blk(request_list("POST", "/")), END_HEADERS);
+    for (int i = 0; i < 4; i++) in += data(1, std::string(10000, 'x'));
+    bool ok = feed_all(c, in) == GHTTP_OK;
+    for (size_t i = 0; ok && i < pings; i++) {
+      ok = ghttp_h2_conn_ping(c, reinterpret_cast<const uint8_t *>("oom-ping")) == GHTTP_OK;
+    }
+    if (ok) {
+      out.setup = true;
+      out.before = fa.requests();
+      std::string debug(3000, 'd');
+      switch (op) {
+        case OomOp::Announce:
+          out.r = ghttp_h2_conn_announce_shutdown(c, debug.data(), debug.size());
+          break;
+        case OomOp::ConsumeConnection:
+          out.r = ghttp_h2_conn_consume_connection(c, 1, 40000);
+          break;
+        case OomOp::ConsumeStream:
+          out.r = ghttp_h2_conn_consume_stream(c, 1, 40000);
+          break;
+      }
+      out.after = fa.requests();
+      out.conn = ghttp_h2_conn_error(c, nullptr, nullptr);
+    }
+  }
+  fa.stop_failing();
+  ghttp_h2_conn_destroy(c);
+  out.live = fa.live();
+  return out;
+}
+
+} // namespace
+
+// The OOM arms: an allocation refused while the frame a call writes grows
+// the output is GHTTP_ERR_OOM, the connection's error from then on, and leaks
+// nothing. The queued PINGs move where the output must grow, so that every
+// call is seen to allocate at some count and each of its allocations is
+// refused in turn.
+TEST(H2SplitCredit, AnAllocationRefusedByTheAnnouncementOrASplitConsumeIsOom) {
+  for (OomOp op : {OomOp::Announce, OomOp::ConsumeConnection, OomOp::ConsumeStream}) {
+    size_t refused = 0;
+    for (size_t pings = 0; pings < 40; pings++) {
+      OomRun count = oom_run(op, pings, static_cast<size_t>(-1));
+      ASSERT_TRUE(count.setup);
+      ASSERT_EQ(count.r, GHTTP_OK);
+      ASSERT_EQ(count.live, 0u);
+      for (size_t k = count.before; k < count.after; k++) {
+        OomRun got = oom_run(op, pings, k);
+        ASSERT_TRUE(got.setup) << "the same setup allocates the same way";
+        EXPECT_EQ(got.r, GHTTP_ERR_OOM) << static_cast<int>(op) << " " << pings << " " << k;
+        EXPECT_EQ(got.conn, GHTTP_ERR_OOM);
+        EXPECT_EQ(got.live, 0u) << "leak";
+        refused++;
+      }
+    }
+    EXPECT_GT(refused, 0u) << static_cast<int>(op) << ": the call never allocated, so no arm was reached";
+  }
+}
+
+TEST(H2SplitCredit, OneUnreadBodyDoesNotStallTheOtherStreams) {
   GHTTP_H2Limits l = limits();
   l.manual_flow_control = 1;
   OpenServer o(l);

@@ -499,16 +499,21 @@ GHTTP_API size_t ghttp_h2_conn_send_window(const GHTTP_H2Conn * conn, uint32_t s
  * Return @p n octets of receive credit for a stream's data, to the connection
  * and to the stream together (manual flow control). The same as
  * ghttp_h2_conn_consume_connection() and ghttp_h2_conn_consume_stream() with
- * the same @p n, in one call.
+ * the same @p n, in one call. It needs both credits still held for @p n
+ * octets: once ghttp_h2_conn_consume_connection() has returned a stream's
+ * connection credit, return the rest of it with ghttp_h2_conn_consume_stream(),
+ * not with this call, which would be refused.
  *
  * Credit is sent as WINDOW_UPDATE frames batched until at least half the
  * window is owed (no credit is sent for a stream the peer has ended, which
  * can carry no more DATA).
  *
- * @return GHTTP_OK, also for a stream that is no longer active (its
- *   connection credit was returned when it closed). GHTTP_ERR_INVALID for a
- *   NULL connection, or when @p n is more than the octets of the stream's DATA
- *   whose connection credit, or whose stream credit, is still held (nothing is
+ * @return GHTTP_OK, also for a stream that existed and has closed (its
+ *   connection credit was returned when it closed; nothing more is).
+ *   GHTTP_ERR_INVALID for a NULL connection; for stream 0, an even id (push is
+ *   never enabled, so only odd streams carry DATA) or a stream never opened;
+ *   or when @p n is more than the octets of the stream's DATA whose
+ *   connection credit, or whose stream credit, is still held (nothing is
  *   returned then). The connection's error if it has failed; GHTTP_ERR_OOM.
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_consume(

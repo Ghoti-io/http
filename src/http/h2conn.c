@@ -1933,11 +1933,22 @@ static GHTTP_Result give_back(GHTTP_H2Conn * c, uint32_t stream_id, size_t n,
   if (c->failed != GHTTP_OK) {
     return c->failed;
   }
-  Stream * s = stream_find(c, stream_id);
-  if (!s) {
-    // Closed: its connection credit was returned when it went, and a closed
-    // stream has no window to restore.
-    return GHTTP_OK;
+  // Stream 0 is the connection, and a stream never opened is idle: both are
+  // a caller's mistake. An even id is always idle here, because push is
+  // never enabled, so a server opens no streams and a client accepts none.
+  if (stream_id == 0) {
+    return GHTTP_ERR_INVALID;
+  }
+  Stream * s = NULL;
+  switch (classify(c, stream_id, &s)) {
+    case SS_IDLE:
+      return GHTTP_ERR_INVALID;
+    case SS_CLOSED:
+      // Its connection credit was returned when it closed, and a closed
+      // stream has no window to restore.
+      return GHTTP_OK;
+    case SS_ACTIVE:
+      break;
   }
   if ((connection && n > s->recv_conn_held)
       || (stream && n > s->recv_stream_held)) {
@@ -2083,4 +2094,36 @@ GHTTP_Result ghttp_h2_conn_send_extension_frame(GHTTP_H2Conn * c, uint8_t type,
   GHTTP_Result r = ghttp_h2_write_frame(
       c->out, type, flags, stream_id, payload, len);
   return r == GHTTP_ERR_OOM ? oom(c) : r;
+}
+
+bool ghttp_h2_conn_recv_accounting(const GHTTP_H2Conn * c, uint32_t stream_id,
+    GHTTP_H2RecvAccounting * out) {
+  if (!c || !out) {
+    return false;
+  }
+  if (stream_id == 0) {
+    uint64_t held = 0;
+    for (size_t i = 0; i < c->nstreams; i++) {
+      held += c->streams[i].recv_conn_held;
+    }
+    out->window = c->recv_window;
+    out->unreturned = c->recv_unreturned;
+    out->held = held;
+    out->configured = c->limits.connection_window;
+    return true;
+  }
+  for (size_t i = 0; i < c->nstreams; i++) {
+    const Stream * s = &c->streams[i];
+    if (s->id == stream_id) {
+      if (s->remote_ended) {
+        return false;  // its credit is no longer returned (credit_stream)
+      }
+      out->window = s->recv_window;
+      out->unreturned = s->recv_unreturned;
+      out->held = s->recv_stream_held;
+      out->configured = c->recv_initial;
+      return true;
+    }
+  }
+  return false;
 }

@@ -204,10 +204,13 @@ make test
 sudo make install
 ```
 
-From the parent of a suite checkout, which installs the dependencies first:
+Or with the suite (https://github.com/Ghoti-io/suite): from a checkout of
+it, `./clone.sh` clones every library into a `libs/` directory beside the
+checkout, and `./install.sh` builds and installs all of them, in dependency
+order, into a `.local/` directory beside it as well (by default inside the
+suite's pinned build container). Then, from the directory that holds both:
 
 ```bash
-./suite/install.sh
 export PKG_CONFIG_PATH="$PWD/.local/share/pkgconfig"
 make -C libs/http test PREFIX="$PWD/.local"
 ```
@@ -231,7 +234,8 @@ END_STREAM, a handshake key accepted over HTTP/2, a graceful-shutdown GOAWAY tha
 names the real last stream first, stream credit returned by a connection-only
 consume, GOAWAY debug data over the peer's frame size or past the output
 limit, a GOAWAY without debug data refused, refusals after our GOAWAY counted
-as resets) and
+as resets, an announcement one octet past the frame size, at a client or after
+a GOAWAY, credit returned for stream 0 or a stream never opened) and
 requires the tests to go red for each, and
 `check-oracle`, which parses a generated corpus (valid and invalid) with this
 library and with llhttp, h11 and Go's net/http in one pinned container image

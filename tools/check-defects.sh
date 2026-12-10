@@ -886,6 +886,47 @@ plant h2-announcement-holds-the-real-id src/http/h2conn.c testH2conn \
   '  c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;' \
   '  c->goaway_sent_last = c->last_peer_id;'
 
+# The announcement's refusals: its debug data within the peer's frame size, to
+# the octet; only a server; never after a GOAWAY.
+plant h2-announcement-debug-one-past-the-frame-size src/http/h2conn.c testH2conn \
+  'H2Goaway.ShutdownDebugDataMustFitThePeersFrameSize_Section4_2' \
+  '  if (c->role != GHTTP_H2_SERVER || c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 8) {' \
+  '  if (c->role != GHTTP_H2_SERVER || c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 7) {'
+
+plant h2-announcement-at-a-client src/http/h2conn.c testH2conn \
+  'H2GracefulGoaway.TheAnnouncementIsRefusedWhereItWouldRaiseTheIdOrHasNoMeaning' \
+  '  if (c->role != GHTTP_H2_SERVER || c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 8) {' \
+  '  if (c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 8) {'
+
+plant h2-announcement-after-a-goaway src/http/h2conn.c testH2conn \
+  'H2GracefulGoaway.TheAnnouncementIsRefusedWhereItWouldRaiseTheIdOrHasNoMeaning' \
+  '  if (c->role != GHTTP_H2_SERVER || c->goaway_sent
+      || debug_len > c->peer.max_frame_size - 8) {' \
+  '  if (c->role != GHTTP_H2_SERVER
+      || debug_len > c->peer.max_frame_size - 8) {'
+
+# Credit is returned only for a stream that existed: a stream never opened (an
+# even id is always one) is refused, not taken as closed.
+plant h2-consume-on-stream-zero src/http/h2conn.c testH2conn \
+  'H2SplitCredit.StreamZeroAnEvenIdAndAStreamNeverOpenedAreRefused' \
+  '  if (stream_id == 0) {
+    return GHTTP_ERR_INVALID;
+  }
+  Stream * s = NULL;' \
+  '  Stream * s = NULL;'
+
+plant h2-consume-on-an-idle-stream src/http/h2conn.c testH2conn \
+  'H2SplitCredit.StreamZeroAnEvenIdAndAStreamNeverOpenedAreRefused' \
+  '    case SS_IDLE:
+      return GHTTP_ERR_INVALID;
+    case SS_CLOSED:' \
+  '    case SS_IDLE:
+    case SS_CLOSED:'
+
 # A GOAWAY's debug data is bounded by the output limit, and one without debug
 # data always goes; refusals above our GOAWAY's last id are not counted as
 # resets (section 6.8).

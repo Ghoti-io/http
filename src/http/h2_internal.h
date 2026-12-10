@@ -36,12 +36,17 @@
 #include <ghoti.io/http/macros.h>
 #include <ghoti.io/http/allocator.h>
 #include <ghoti.io/http/core.h>
+#include <ghoti.io/http/h2conn.h>
 #include <ghoti.io/http/headers.h>
 #include <ghoti.io/http/request.h>
 #include <ghoti.io/http/response.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /** What reading a header section learned beyond the message it filled in. */
 typedef struct GHTTP_H2MsgInfo {
@@ -97,5 +102,29 @@ size_t ghttp_h2msg_list_size(const GHTTP_Headers * list);
 
 /** A response with this status has no content (RFC 9110 section 6.4.1): 1xx, 204, 304. */
 bool ghttp_h2msg_status_has_no_content(int status);
+
+/**
+ * The receive side of flow control at one level, for the tests and the
+ * fuzzer's invariant: while nothing has failed, window + unreturned + held is
+ * configured, at the connection and at every stream the peer has not ended.
+ * Credit is never lost and never given twice.
+ */
+typedef struct GHTTP_H2RecvAccounting {
+  int64_t window;       ///< The receive window the peer sees.
+  uint64_t unreturned;  ///< Credit given back by the application, not yet sent.
+  uint64_t held;        ///< Received and not yet given back (manual flow control).
+  uint64_t configured;  ///< What the three add up to.
+} GHTTP_H2RecvAccounting;
+
+/**
+ * Fill @p out for the connection (@p stream_id 0) or for an active stream the
+ * peer has not ended. False for anything else.
+ */
+bool ghttp_h2_conn_recv_accounting(const GHTTP_H2Conn * conn,
+    uint32_t stream_id, GHTTP_H2RecvAccounting * out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // GHOTI_IO_GHTTP_SRC_HTTP_H2_INTERNAL_H

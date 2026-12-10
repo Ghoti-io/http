@@ -139,6 +139,14 @@ REFUSED_STREAM, so the client may retry them elsewhere.
   counting them would end the connection with ENHANCE_YOUR_CALM while the
   accepted streams are still finishing. The answers are still bounded, by the
   output limit.
+- *Credit is returned only for a stream that existed.* The consume calls took
+  any id they did not find as a stream that had closed, and returned OK, so a
+  caller passing the wrong id (stream 0, a typo, an id it never received) was
+  told the credit went back when nothing did. Stream 0 and an idle stream are
+  now `GHTTP_ERR_INVALID`; a stream that existed and closed is still OK and
+  returns nothing, since its connection credit went back when it closed.
+  Even ids need no check of their own: push is never enabled, so an even id
+  is always idle here.
 
 ## Connection credit and stream credit, returned apart (HTTP/2)
 

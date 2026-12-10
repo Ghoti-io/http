@@ -250,10 +250,12 @@
 // Internal functions: hidden from the shared library, renamed anyway so
 // that there is one rule rather than two.
 #define GHTTP_H2MsgInfo GHOTIIO_HTTP(GHTTP_H2MsgInfo)
+#define GHTTP_H2RecvAccounting GHOTIIO_HTTP(GHTTP_H2RecvAccounting)
 #define GHTTP_HpackStaticEntry GHOTIIO_HTTP(GHTTP_HpackStaticEntry)
 #define ghttp_buffer_consume GHOTIIO_HTTP(ghttp_buffer_consume)
 #define ghttp_buffer_truncate GHOTIIO_HTTP(ghttp_buffer_truncate)
 #define ghttp_framing_from_headers GHOTIIO_HTTP(ghttp_framing_from_headers)
+#define ghttp_h2_conn_recv_accounting GHOTIIO_HTTP(ghttp_h2_conn_recv_accounting)
 #define ghttp_h2msg_build_request GHOTIIO_HTTP(ghttp_h2msg_build_request)
 #define ghttp_h2msg_build_response GHOTIIO_HTTP(ghttp_h2msg_build_response)
 #define ghttp_h2msg_build_trailers GHOTIIO_HTTP(ghttp_h2msg_build_trailers)
