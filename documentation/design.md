@@ -71,6 +71,17 @@ section, body, chunk size, chunk extension, trailer section) and
   parser is made by one function that records the part and the cap; a limit
   that reached `ghttp_parser_feed()` without them would be returned as
   `GHTTP_ERR_INTERNAL`, which the tests and the fuzzers treat as a failure.
+- *`max_trailer_bytes` below 2 is documented, not refused.* The cap counts
+  the trailer section's final empty line, which every chunked body ends with,
+  so 0 and 1 refuse every chunked message. Refusing those values when the
+  parser is created would make one member an exception to the rule all of
+  `GHTTP_Limits` keeps (a cap of zero allows none of its quantity, and no
+  value means "default" or "unlimited"), so `core.h` and `rfc9112.md` say what
+  they do instead.
+- *Every site is planted.* Each place the parser makes a limit has a planted
+  defect in `check-defects` that reports it as another part (or reorders the
+  body and chunk checks), and a bare `GHTTP_ERR_LIMIT` that bypasses the
+  recording function is planted too and turns the tests red.
 - *The parser chooses no status.* Statuses are a server's policy (whether a
   long status line from an upstream is a 502, whether a trailer section is a
   431 or a 400); the parser reports facts a status can be chosen from.

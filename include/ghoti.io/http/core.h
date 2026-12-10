@@ -44,7 +44,8 @@ extern "C" {
 /**
  * @brief Result code for HTTP library operations.
  *
- * The suite's fixed vocabulary (CONVENTIONS.md section 5). `ERR_CORRUPT` is
+ * The result codes every Ghoti.io library shares, each under its own prefix,
+ * so a caller handles one set of meanings across them. `ERR_CORRUPT` is
  * a message that RFC 9112 forbids or that this library refuses rather than
  * guesses at (a smuggling shape, a bare LF, a malformed size line).
  * `ERR_UNSUPPORTED` is a well-formed message this library does not handle
@@ -99,7 +100,12 @@ typedef struct GHTTP_Limits {
   size_t max_line_length;
   /** Header fields in a message head (not counting the start line). */
   size_t max_header_count;
-  /** Trailer section, in bytes, including its final empty line. */
+  /**
+   * Trailer section, in bytes, including its final empty line. A chunked
+   * body always ends with that line, even with no trailer fields, so the
+   * smallest value that accepts a chunked message is 2 (its CRLF); 0 and 1
+   * refuse every chunked message, as a zero cap allows none of its quantity.
+   */
   size_t max_trailer_bytes;
   /** Trailer fields. */
   size_t max_trailer_count;

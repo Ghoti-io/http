@@ -197,6 +197,69 @@ plant limit-trailer-section-reported-as-field-section src/http/parser.c testLimi
     return GHTTP_LIMIT_PART_FIELD_SECTION;
   }'
 
+# The limit sites the per-part plants above do not reach: each reports its
+# part as another, or loses the order between two checks.
+plant limit-chunk-past-the-body-cap-reported-as-chunk-size src/http/parser.c testLimits \
+  'LimitPart.AContentLengthAChunkAndACloseDelimitedBodyAreTheBody_Rfc9110_15_5_14' \
+  '  if (size > p->limits.max_body_bytes - p->body_total) {
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);' \
+  '  if (size > p->limits.max_body_bytes - p->body_total) {
+    return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_BODY_BYTES);'
+
+plant limit-close-delimited-body-reported-as-start-line src/http/parser.c testLimits \
+  'LimitPart.AContentLengthAChunkAndACloseDelimitedBodyAreTheBody_Rfc9110_15_5_14' \
+  '        if (room == 0) {
+          return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);' \
+  '        if (room == 0) {
+          return over(p, GHTTP_LIMIT_PART_START_LINE, GHTTP_LIMIT_MAX_BODY_BYTES);'
+
+plant limit-content-length-beyond-64-bits-reported-as-field-section src/http/parser.c testLimits \
+  'LimitPart.ASizeBeyond64BitsIsTheBodyInAChunkAndInAContentLength' \
+  '    // Beyond 64 bits, so past any body cap.
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);' \
+  '    // Beyond 64 bits, so past any body cap.
+    return over(p, GHTTP_LIMIT_PART_FIELD_SECTION, GHTTP_LIMIT_MAX_BODY_BYTES);'
+
+plant limit-chunk-cap-checked-before-the-body-cap src/http/parser.c testLimits \
+  'LimitPart.AContentLengthAChunkAndACloseDelimitedBodyAreTheBody_Rfc9110_15_5_14' \
+  '  if (size > p->limits.max_body_bytes - p->body_total) {' \
+  '  if (size > p->limits.max_chunk_size) {
+    return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
+  }
+  if (size > p->limits.max_body_bytes - p->body_total) {'
+
+plant limit-chunk-size-digits-reported-as-chunk-extension src/http/parser.c testLimits \
+  'LimitPart.TheSizeOfAChunkIsTheChunkSize' \
+  '    return over(p, p->sz == SZ_EXT ? GHTTP_LIMIT_PART_CHUNK_EXTENSION
+                                   : GHTTP_LIMIT_PART_CHUNK_SIZE,' \
+  '    return over(p, GHTTP_LIMIT_PART_CHUNK_EXTENSION,'
+
+plant limit-field-and-trailer-counts-swapped src/http/parser.c testLimits \
+  'LimitPart.AFieldLineTheCountAndTheFinalEmptyLineAreTheFieldSection_Rfc9110_5_4' \
+  '        return over(p, trailer ? GHTTP_LIMIT_PART_TRAILER_SECTION
+                               : GHTTP_LIMIT_PART_FIELD_SECTION, count_cap);' \
+  '        return over(p, trailer ? GHTTP_LIMIT_PART_FIELD_SECTION
+                               : GHTTP_LIMIT_PART_TRAILER_SECTION, count_cap);'
+
+plant limit-status-line-read-as-a-request-line src/http/parser.c testLimits \
+  'LimitPart.TheVersionEmptyLinesBeforeAndAStatusLineAreTheStartLine' \
+  '  if (p->kind == GHTTP_PARSE_RESPONSE
+      || (c->line_len == 0' \
+  '  if ((c->line_len == 0'
+
+plant limit-empty-lines-before-a-request-read-as-the-method src/http/parser.c testLimits \
+  'LimitPart.TheVersionEmptyLinesBeforeAndAStatusLineAreTheStartLine' \
+  '      || (c->line_len == 0 && (b == '"'"'\r'"'"' || b == '"'"'\n'"'"' || c->prev_cr))) {' \
+  '      ) {'
+
+# Every GHTTP_ERR_LIMIT is made by over(), which records where; a bare one
+# that bypasses it must not pass as a limit (feed() makes it an internal
+# error, and the test runner checks part and cap on every outcome).
+plant limit-returned-without-a-part src/http/parser.c testLimits \
+  'LimitPart.ALongTargetIsTheTarget_Rfc9112_3' \
+  '      return over(p, collect_part(p, trailer, b), GHTTP_LIMIT_MAX_LINE_LENGTH);' \
+  '      return GHTTP_ERR_LIMIT;'
+
 # A size too large for 64 bits is the body's in a chunk as in a Content-Length.
 plant limit-chunk-size-beyond-64-bits-reported-as-chunk-size src/http/parser.c testLimits \
   'LimitPart.ASizeBeyond64BitsIsTheBodyInAChunkAndInAContentLength' \

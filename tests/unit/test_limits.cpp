@@ -181,6 +181,15 @@ TEST(Limits, TrailerBytesAndCountAreCappedSeparatelyFromTheHead) {
   zero.limits.max_trailer_count = 0;
   zero.limits.max_trailer_bytes = 2;
   EXPECT_EQ(both(post(h, "0\r\n\r\n"), zero).result, GHTTP_OK);
+  // The final empty line counts, so below 2 no chunked message passes, even
+  // one without trailers (core.h says so; zero allows none, as everywhere).
+  for (size_t n : {0u, 1u}) {
+    zero.limits.max_trailer_bytes = n;
+    Outcome r = both(post(h, "0\r\n\r\n"), zero);
+    EXPECT_EQ(r.result, GHTTP_ERR_LIMIT) << n;
+    EXPECT_EQ(r.part, GHTTP_LIMIT_PART_TRAILER_SECTION) << n;
+    EXPECT_EQ(r.cap, GHTTP_LIMIT_MAX_TRAILER_BYTES) << n;
+  }
 }
 
 TEST(Limits, ACloseDelimitedBodyIsCappedAndDeliveredUpToTheCapOnly) {
