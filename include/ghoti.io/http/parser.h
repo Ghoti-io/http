@@ -133,27 +133,34 @@ typedef enum {
 typedef enum {
   /** No limit was exceeded: the parser has not failed, or failed otherwise. */
   GHTTP_LIMIT_PART_NONE = 0,
-  /** The request line's method, and the space that ends it. */
+  /** The request line's method, and the first space, which ends it. */
   GHTTP_LIMIT_PART_METHOD,
-  /** The request line's request-target, and the space that ends it. */
+  /**
+   * The request line's request-target: everything after the first space up
+   * to and including the space that follows a target byte, so extra spaces
+   * before the target are the target's.
+   */
   GHTTP_LIMIT_PART_TARGET,
   /**
    * The rest of a start line: a request line's version and its CRLF, the empty
-   * lines a server skips before a request line (RFC 9112 section 2.2), or any
-   * part of a status line.
+   * lines a server skips before a request line (RFC 9112 section 2.2), all of
+   * a request line that begins with a space (it has no method), or any part
+   * of a status line.
    */
   GHTTP_LIMIT_PART_START_LINE,
   /** The header section: a field line, the field count, or its final CRLF. */
   GHTTP_LIMIT_PART_FIELD_SECTION,
   /**
    * The body: a Content-Length over the cap (refused at the head, before any
-   * of it is read), a chunk that would carry the body past the cap, or a body
-   * that runs to the end of the connection past it.
+   * of it is read), a chunk that would carry the body past the cap, a body
+   * that runs to the end of the connection past it, or a Content-Length or
+   * chunk size too large for 64 bits (past every cap). A Content-Length that
+   * frames no body (a response to HEAD, a 1xx, 204, 304) is no limit.
    */
   GHTTP_LIMIT_PART_BODY,
   /**
-   * A chunk-size line's size: too many digits for the line, a size beyond 64
-   * bits, or a size over @ref GHTTP_Limits::max_chunk_size. The `;` that ends
+   * A chunk-size line's size: too many digits for the line, or a size within
+   * the body cap but over @ref GHTTP_Limits::max_chunk_size. The `;` that ends
    * the size is the size's.
    */
   GHTTP_LIMIT_PART_CHUNK_SIZE,
@@ -166,10 +173,9 @@ typedef enum {
 /**
  * @brief Which @ref GHTTP_Limits field a @ref GHTTP_ERR_LIMIT exceeded.
  *
- * Named after the member. Two cases have no member of their own and are
- * reported as the one whose promise they keep: a Content-Length too large for
- * 64 bits is @ref GHTTP_LIMIT_MAX_BODY_BYTES, and a chunk size too large for
- * 64 bits is @ref GHTTP_LIMIT_MAX_CHUNK_SIZE.
+ * Named after the member. A Content-Length or a chunk size too large for 64
+ * bits has no member of its own; it is past every cap, the body's included,
+ * and is reported as @ref GHTTP_LIMIT_MAX_BODY_BYTES.
  */
 typedef enum {
   GHTTP_LIMIT_NONE = 0,              ///< No limit was exceeded.

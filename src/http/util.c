@@ -206,6 +206,8 @@ GHTTP_Result ghttp_framing_from_headers(const GHTTP_Headers * headers,
   bool have_cl = false;
   bool overflow = false;
   uint64_t cl = 0;
+  const char * cl_digits = NULL;  // the first member, without leading zeros
+  size_t cl_len = 0;
   bool have_te = false;
   size_t te_elements = 0;
   size_t chunked_count = 0;
@@ -235,16 +237,26 @@ GHTTP_Result ghttp_framing_from_headers(const GHTTP_Headers * headers,
       ghttp_trim_ows(&es, &en);
       if (is_cl) {
         // A Content-Length list has no empty elements: "5,,5" is not "5".
+        // Members are compared as digit strings without their leading zeros,
+        // which is comparing their values at any size: members that disagree
+        // are corrupt even when one of them is too large for 64 bits, so a
+        // disagreement is never reported as a limit (RFC 9110 section 8.6).
+        bool member_overflow = false;
         uint64_t v = 0;
-        if (!parse_length(es, en, &v, &overflow)) {
+        if (!parse_length(es, en, &v, &member_overflow)) {
           return GHTTP_ERR_CORRUPT;
         }
-        if (!overflow) {
-          if (have_cl && v != cl) {
-            return GHTTP_ERR_CORRUPT;
-          }
-          cl = v;
+        while (en > 1 && *es == '0') {
+          es++;
+          en--;
         }
+        if (have_cl && (en != cl_len || memcmp(es, cl_digits, en) != 0)) {
+          return GHTTP_ERR_CORRUPT;
+        }
+        cl_digits = es;
+        cl_len = en;
+        cl = v;
+        overflow = member_overflow;
         have_cl = true;
       } else if (en > 0) {
         // Empty elements of a list are ignored (RFC 9110 section 5.6.1.2).

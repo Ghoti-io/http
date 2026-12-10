@@ -23,7 +23,7 @@
 # The generated cases are one mutation of a valid message each, so a
 # disagreement on one is about that mutation and nothing else; that is what
 # lets a line here speak for a whole family of them. The families were checked
-# by listing the cases behind each line (notes/http/README.md has the counts).
+# by listing the cases behind each line.
 
 # ======================= hand cases: llhttp =================================
 leading-empty-lines-lf	llhttp	error/*	policy	a bare LF is refused wherever it occurs, including as an empty line before the request (section 2.2 lets a recipient accept it)
@@ -243,7 +243,9 @@ gen:cl-value:1,1@*	llhttp	clean/*	ref-strict	a Content-Length list of identical 
 gen:cl-value:1,1@*	llhttp	upgrade/*	ref-strict	a Content-Length list of identical values is one length; llhttp refuses it
 gen:cl-value:1,1@*	gohttp	clean/*	ref-strict	a Content-Length list of identical values is one length (RFC 9110 section 8.6); Go refuses it
 gen:cl-value:1,1@*	h11	*	scope	h11 rewrites a Content-Length list to its one value
-gen:cl-value:99999999999999999999@*	h11	error/*	ref-limit	a Content-Length beyond 64 bits is refused even on a response whose body is not read; h11 has no limit and does not look
+gen:cl-value:99999999999999999999@*	llhttp	clean/error*	ref-limit	a Content-Length beyond 64 bits on a response to HEAD frames nothing, so only its syntax is checked (RFC 9112 section 6.3); llhttp refuses it at its 64-bit limit
+gen:cl-value:99999999999999999999@*	llhttp	upgrade/error*	ref-limit	a Content-Length beyond 64 bits on a 2xx response to CONNECT is ignored (RFC 9112 section 6.3); llhttp refuses it at its 64-bit limit
+gen:cl-value:99999999999999999999@*	gohttp	clean/error*	ref-limit	a Content-Length beyond 64 bits on a response to HEAD frames nothing, so only its syntax is checked (RFC 9112 section 6.3); Go refuses it at its 64-bit limit
 gen:*-byte:,@*	*	clean/*	ref-strict	an empty list element is legal and ignored (RFC 9110 section 5.6.1.2)
 gen:*-byte:*@body	h11	error/incomplete*	ref-late	a byte in what this library reads as the start of the next message; refused at once, where h11 waits for a line
 gen:dup-line:content-length@*	h11	incomplete/*	scope	h11 rewrites a repeated Content-Length to its one value

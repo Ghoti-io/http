@@ -142,16 +142,14 @@ plant ignore-chunk-size-cap src/http/parser.c testLimits \
 # that part as another, so a server would answer it with the wrong status.
 plant limit-method-reported-as-target src/http/parser.c testLimits \
   'LimitPart.ALongMethodIsTheMethod_Rfc9112_3' \
-  '    case 0:
-      return GHTTP_LIMIT_PART_METHOD;' \
-  '    case 0:
-      return GHTTP_LIMIT_PART_TARGET;'
+  '                                            : GHTTP_LIMIT_PART_METHOD;' \
+  '                                            : GHTTP_LIMIT_PART_TARGET;'
 
 plant limit-target-reported-as-start-line src/http/parser.c testLimits \
   'LimitPart.ALongTargetIsTheTarget_Rfc9112_3' \
-  '    case 1:
+  '    case RL_TARGET:
       return GHTTP_LIMIT_PART_TARGET;' \
-  '    case 1:
+  '    case RL_TARGET:
       return GHTTP_LIMIT_PART_START_LINE;'
 
 plant limit-version-reported-as-target src/http/parser.c testLimits \
@@ -198,6 +196,48 @@ plant limit-trailer-section-reported-as-field-section src/http/parser.c testLimi
   '  if (trailer) {
     return GHTTP_LIMIT_PART_FIELD_SECTION;
   }'
+
+# A size too large for 64 bits is the body's in a chunk as in a Content-Length.
+plant limit-chunk-size-beyond-64-bits-reported-as-chunk-size src/http/parser.c testLimits \
+  'LimitPart.ASizeBeyond64BitsIsTheBodyInAChunkAndInAContentLength' \
+  '          return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+        }
+        p->chunk_size = (p->chunk_size << 4) | (uint64_t)d;' \
+  '          return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
+        }
+        p->chunk_size = (p->chunk_size << 4) | (uint64_t)d;'
+
+# Content-Length members compared by value: an overflowing member reads as 0,
+# so "0, 2^64" passes as agreeing and is reported as a limit, not corrupt.
+plant content-length-disagreement-hidden-by-overflow src/http/util.c testLimits \
+  'ContentLength.MembersThatDisagreeAreCorruptEvenWhenOneOverflows_Rfc9110_8_6' \
+  '        if (have_cl && (en != cl_len || memcmp(es, cl_digits, en) != 0)) {' \
+  '        if (have_cl && v != cl && cl_digits != NULL && cl_len != (size_t)-1) {'
+
+# An overflowing Content-Length refused where it frames no body.
+plant bodyless-content-length-overflow-refused src/http/parser.c testLimits \
+  'ContentLength.ALengthThatFramesNoBodyIsNotALimit_Rfc9112_6_3' \
+  '  if (bodyless) {
+    // RFC 9112 section 6.3: the head ends' \
+  '  if (length_overflow) {
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  }
+  if (bodyless) {
+    // RFC 9112 section 6.3: the head ends'
+
+# A request line that begins with SP read as an empty method and a target.
+plant limit-leading-space-reported-as-target src/http/parser.c testLimits \
+  'LimitPart.TheFirstSpEndsTheMethodAndALineBeginningWithSpIsTheStartLine' \
+  '        c->element = column == 0 ? RL_NO_METHOD : RL_TARGET_EMPTY;' \
+  '        c->element = column == (size_t)-1 ? RL_NO_METHOD : RL_TARGET_EMPTY;'
+
+# A second SP before any target byte read as ending the target.
+plant limit-target-after-two-spaces-reported-as-start-line src/http/parser.c testLimits \
+  'LimitPart.TheFirstSpEndsTheMethodAndALineBeginningWithSpIsTheStartLine' \
+  '      if (b != '"'"' '"'"') {
+        c->element = RL_TARGET;
+      }' \
+  '      c->element = b != '"'"' '"'"' ? RL_TARGET : RL_REST;'
 
 plant split-dependent-crlf src/http/parser.c testSplit \
   'Split.EveryTwoWaySplitGivesTheSameResultAsTheWholeMessage' \

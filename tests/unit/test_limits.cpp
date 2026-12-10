@@ -310,6 +310,35 @@ TEST(LimitPart, ALongTargetIsTheTarget_Rfc9112_3) {
       GHTTP_LIMIT_PART_START_LINE, GHTTP_LIMIT_MAX_LINE_LENGTH);
 }
 
+// The method ends at the first SP and the target begins after it: SPs before
+// any target byte are the (empty) target's, so a long target after two SPs
+// is still a 414. A line that begins with SP has no method; it is never a
+// target.
+TEST(LimitPart, TheFirstSpEndsTheMethodAndALineBeginningWithSpIsTheStartLine) {
+  std::string two = "GET  /" + std::string(30, 'a') + " HTTP/1.1\r\nHost: h\r\n\r\n";
+  expect_part(two, line(20), GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_LINE_LENGTH);
+  expect_part(two, head(20), GHTTP_LIMIT_PART_TARGET, GHTTP_LIMIT_MAX_HEAD_BYTES);
+  // Only SPs after the method: still the target.
+  expect_part("GET" + std::string(30, ' '), line(20), GHTTP_LIMIT_PART_TARGET,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // The SP after a non-empty target ends it; the version is the start line.
+  expect_part("GET  /x HTTP/1.1\r\n", line(10), GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_LINE_LENGTH);
+  // A leading SP: every byte of the line, the would-be method included.
+  std::string lead = " GET /" + std::string(30, 'a') + " HTTP/1.1\r\n";
+  for (size_t n : {0u, 1u, 3u, 4u, 5u, 20u}) {
+    expect_part(lead, line(n), GHTTP_LIMIT_PART_START_LINE,
+        GHTTP_LIMIT_MAX_LINE_LENGTH);
+  }
+  expect_part(lead, head(3), GHTTP_LIMIT_PART_START_LINE,
+      GHTTP_LIMIT_MAX_HEAD_BYTES);
+  // Without a limit both are malformed request lines.
+  EXPECT_EQ(both("GET  /x HTTP/1.1\r\nHost: h\r\n\r\n", Options()).result,
+      GHTTP_ERR_CORRUPT);
+  EXPECT_EQ(both(" GET / HTTP/1.1\r\nHost: h\r\n\r\n", Options()).result,
+      GHTTP_ERR_CORRUPT);
+}
+
 TEST(LimitPart, TheVersionEmptyLinesBeforeAndAStatusLineAreTheStartLine) {
   std::string req = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";
   expect_part(req, line(13), GHTTP_LIMIT_PART_START_LINE,
@@ -367,9 +396,6 @@ TEST(LimitPart, TheSizeOfAChunkIsTheChunkSize) {
   Options o = with([](GHTTP_Limits & l, size_t n) { l.max_chunk_size = n; }, 4);
   expect_part(post(chunked, "5\r\nabcde\r\n0\r\n\r\n"), o,
       GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
-  // Beyond 64 bits, before the line ends.
-  expect_part(post(chunked, "10000000000000000\r\n"), Options(),
-      GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
   // Lines of 30 hold every line of the head ("Transfer-Encoding: chunked" is
   // the longest), so only the chunk-size line can break them.
   // Leading zeros longer than a line.
@@ -378,6 +404,92 @@ TEST(LimitPart, TheSizeOfAChunkIsTheChunkSize) {
   // Thirty digits fill the line; the ";" that ends them is the size's.
   expect_part(post(chunked, std::string(29, '0') + "1;e\r\nx\r\n0\r\n\r\n"),
       line(30), GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_LINE_LENGTH);
+}
+
+// A declared size too large for 64 bits is past every cap, the body's
+// included, so it is the body's limit (413) wherever it is declared: as a
+// chunk over both caps is, and as a Content-Length is.
+TEST(LimitPart, ASizeBeyond64BitsIsTheBodyInAChunkAndInAContentLength) {
+  Options none = Options();
+  none.limits.max_body_bytes = UINT64_MAX;
+  none.limits.max_chunk_size = UINT64_MAX;
+  // Seventeen hex digits: refused at the seventeenth, before the line ends.
+  expect_part(post(chunked, "10000000000000000\r\n"), none,
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  expect_part(post(chunked, "1\r\nx\r\nfffffffffffffffff\r\n"), none,
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  // 2^64, and 2^64 - 1 which fits but is past every body cap but the last.
+  expect_part(post("Content-Length: 18446744073709551616", ""), none,
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  expect_part(post("Content-Length: 18446744073709551615", ""), Options(),
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  // Sixteen digits fit in 64 bits: then it is the ordinary chunk cap.
+  Options small = Options();
+  small.limits.max_body_bytes = UINT64_MAX;
+  expect_part(post(chunked, "ffffffffffffffff\r\n"), small,
+      GHTTP_LIMIT_PART_CHUNK_SIZE, GHTTP_LIMIT_MAX_CHUNK_SIZE);
+}
+
+// RFC 9110 section 8.6: Content-Length members that disagree are an invalid
+// field (400). That is decided before any member's size is: a disagreement
+// in which one member is too large to count is still corrupt, in either
+// order and across field lines, and never a 413.
+TEST(ContentLength, MembersThatDisagreeAreCorruptEvenWhenOneOverflows_Rfc9110_8_6) {
+  const std::string big = "18446744073709551616";
+  for (const std::string & h : {
+           "Content-Length: 5, " + big,
+           "Content-Length: " + big + ", 5",
+           "Content-Length: 0, " + big,
+           "Content-Length: " + big + ", 0",
+           "Content-Length: " + big + ", " + big + "0",
+           "Content-Length: 5\nContent-Length: " + big,
+           "Content-Length: " + big + "\nContent-Length: 5"}) {
+    Outcome r = both(post(h, ""), Options());
+    EXPECT_EQ(r.result, GHTTP_ERR_CORRUPT) << h;
+    EXPECT_EQ(r.part, GHTTP_LIMIT_PART_NONE) << h;
+  }
+  // Members that agree are one value, however large and however written.
+  expect_part(post("Content-Length: " + big + ", 0" + big, ""), Options(),
+      GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  expect_part(post("Content-Length: " + big + "\nContent-Length: " + big, ""),
+      Options(), GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
+  Outcome same = both(post("Content-Length: 007, 7, 0007", "abcdefg"), Options());
+  EXPECT_EQ(same.result, GHTTP_OK);
+  ASSERT_EQ(same.msgs.size(), 1u);
+  Outcome zeros = both(post("Content-Length: 0, 000", ""), Options());
+  EXPECT_EQ(zeros.result, GHTTP_OK);
+}
+
+// RFC 9112 section 6.3: a response to HEAD, a 1xx, 204 or 304 ends with its
+// head whatever its Content-Length says, so a length too large to count
+// frames nothing and is no limit. Its syntax is still checked.
+TEST(ContentLength, ALengthThatFramesNoBodyIsNotALimit_Rfc9112_6_3) {
+  for (const char * status : {"204 No Content", "304 Not Modified"}) {
+    for (const char * cl : {"18446744073709551616", "18446744073709551615",
+             "99999999999999999999999999"}) {
+      std::string s = crlf(std::string("HTTP/1.1 ") + status
+          + "\nContent-Length: " + cl + "\n\n");
+      Outcome r = both(s, responses());
+      EXPECT_EQ(r.result, GHTTP_OK) << s;
+      EXPECT_EQ(r.msgs.size(), 1u) << s;
+    }
+    std::string bad = crlf(std::string("HTTP/1.1 ") + status
+        + "\nContent-Length: 1x\n\n");
+    EXPECT_EQ(both(bad, responses()).result, GHTTP_ERR_CORRUPT) << bad;
+    std::string split = crlf(std::string("HTTP/1.1 ") + status
+        + "\nContent-Length: 5, 18446744073709551616\n\n");
+    EXPECT_EQ(both(split, responses()).result, GHTTP_ERR_CORRUPT) << split;
+  }
+  Options head = responses();
+  head.methods = {"HEAD"};
+  std::string s = crlf("HTTP/1.1 200 OK\nContent-Length: 18446744073709551616\n\n");
+  Outcome r = both(s, head);
+  EXPECT_EQ(r.result, GHTTP_OK);
+  EXPECT_EQ(r.msgs.size(), 1u);
+  // The same response to a GET is framed by it, and past every cap.
+  Options get = responses();
+  get.methods = {"GET"};
+  expect_part(s, get, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
 }
 
 TEST(LimitPart, ChunkExtensionsAreTheChunkExtension_Rfc9112_7_1_1) {

@@ -46,9 +46,27 @@ section, body, chunk size, chunk extension, trailer section) and
   carry the body past `max_body_bytes` and is also over `max_chunk_size`, the
   part is `BODY`: the message is too large, which is what 413 says. A chunk
   within the body cap but over the chunk cap is `CHUNK_SIZE`.
-- *Two cases without a member of their own.* A Content-Length or a chunk size
-  too large for 64 bits is past every cap; they are reported as
-  `max_body_bytes` (part `BODY`) and `max_chunk_size` (part `CHUNK_SIZE`).
+- *A size beyond 64 bits is the body's, wherever it is declared.* A
+  Content-Length or a chunk size too large for 64 bits is past every cap, the
+  body's included, so both are `max_body_bytes` (part `BODY`, 413), the same
+  answer as a chunk over both caps. Classifying the two declarations
+  differently would make one oversized message a 413 or a 400 depending on how
+  it was framed.
+- *Validity before size.* Content-Length members that disagree are corrupt
+  (400), and that is decided before any member's size: members are compared as
+  digit strings without their leading zeros, so a disagreement in which one
+  member overflows is still corrupt, in either order.
+- *A length that frames nothing is no limit.* A response to HEAD, a 1xx, 204
+  or 304 ends with its head whatever its Content-Length says (RFC 9112 section
+  6.3), so a value too large to count is checked for its syntax and accepted.
+  Only the parser knows a response answers HEAD, so the head validation's
+  overflow is decided by the parser once it knows whether the length frames a
+  body. `ghttp_response_validate()` on its own, which does not know the
+  request, still reports it.
+- *The first space ends the method.* After it everything is the target until
+  a space that follows a target byte, so a long target after two spaces is
+  still a 414; a request line that begins with a space has no method and is
+  `START_LINE`, never a target.
 - *Every limit says where, by construction.* Each `GHTTP_ERR_LIMIT` in the
   parser is made by one function that records the part and the cap; a limit
   that reached `ghttp_parser_feed()` without them would be returned as

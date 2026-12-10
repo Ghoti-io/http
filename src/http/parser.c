@@ -57,6 +57,18 @@ typedef enum {
   SZ_LF       // the CR has been read
 } SizeState;
 
+// Which element of a request line the next byte belongs to. The method ends
+// at the first SP. After it everything is the target until a SP that follows
+// a target byte: SPs before any target byte (an empty target, "GET  /x") are
+// still the target's. A line that begins with SP has no method at all.
+enum {
+  RL_METHOD = 0,
+  RL_TARGET_EMPTY,  // after the method's SP, before any target byte
+  RL_TARGET,
+  RL_REST,          // the version, after the target's SP
+  RL_NO_METHOD,     // the line began with SP
+};
+
 // The line-gathering state shared by a head and a trailer section.
 typedef struct Collector {
   char * buf;      // completed lines, each with its CRLF
@@ -65,7 +77,7 @@ typedef struct Collector {
   size_t total;    // every byte consumed, skipped ones included
   size_t line_len; // current line, excluding its CRLF
   size_t lines;    // completed non-empty lines
-  size_t spaces;   // spaces in a request line so far: which element a byte is in
+  unsigned char element;  // which element of a request line a byte is in (RL_*)
   bool prev_cr;
   bool done;
 } Collector;
@@ -173,7 +185,7 @@ static void collector_reset(Collector * c) {
   c->total = 0;
   c->line_len = 0;
   c->lines = 0;
-  c->spaces = 0;
+  c->element = RL_METHOD;
   c->prev_cr = false;
   c->done = false;
 }
@@ -194,13 +206,40 @@ static GHTTP_LimitPart collect_part(
     // A status line, or an empty line before the request line.
     return GHTTP_LIMIT_PART_START_LINE;
   }
-  switch (c->spaces) {
-    case 0:
-      return GHTTP_LIMIT_PART_METHOD;
-    case 1:
+  switch (c->element) {
+    case RL_METHOD:
+      // A SP that begins the line ends no method: the line has none.
+      return (b == ' ' && c->line_len == 0) ? GHTTP_LIMIT_PART_START_LINE
+                                            : GHTTP_LIMIT_PART_METHOD;
+    case RL_TARGET_EMPTY:
+    case RL_TARGET:
       return GHTTP_LIMIT_PART_TARGET;
     default:
       return GHTTP_LIMIT_PART_START_LINE;
+  }
+}
+
+// Advance the request-line element past the byte @p b, gathered at column
+// @p column (0 for the first byte of the line).
+static void request_line_step(Collector * c, unsigned char b, size_t column) {
+  switch (c->element) {
+    case RL_METHOD:
+      if (b == ' ') {
+        c->element = column == 0 ? RL_NO_METHOD : RL_TARGET_EMPTY;
+      }
+      break;
+    case RL_TARGET_EMPTY:
+      if (b != ' ') {
+        c->element = RL_TARGET;
+      }
+      break;
+    case RL_TARGET:
+      if (b == ' ') {
+        c->element = RL_REST;
+      }
+      break;
+    default:
+      break;
   }
 }
 
@@ -284,10 +323,10 @@ static GHTTP_Result collect(GHTTP_Parser * p, const unsigned char * in,
     if (c->line_len + 1 > p->limits.max_line_length) {
       return over(p, collect_part(p, trailer, b), GHTTP_LIMIT_MAX_LINE_LENGTH);
     }
-    c->line_len++;
-    if (b == ' ' && c->lines == 0 && !trailer) {
-      c->spaces++;
+    if (c->lines == 0 && !trailer && p->kind == GHTTP_PARSE_REQUEST) {
+      request_line_step(c, b, c->line_len);
     }
+    c->line_len++;
     if ((r = collector_put(p, (char)b)) != GHTTP_OK) {
       return r;
     }
@@ -448,23 +487,24 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
   }
   collector_reset(c);
 
+  // The one limit validation finds (ghttp_framing_from_headers) is a
+  // Content-Length too large for 64 bits, and it is found only once every
+  // other rule of the head has passed. Whether it is past the body cap
+  // depends on whether the Content-Length frames a body, which only the
+  // parser knows (a response to HEAD), so it is decided below.
   r = (p->kind == GHTTP_PARSE_REQUEST) ? ghttp_request_validate(p->request)
                                        : ghttp_response_validate(p->response);
-  if (r == GHTTP_ERR_LIMIT) {
-    // The one limit validation finds (ghttp_framing_from_headers): a
-    // Content-Length too large for 64 bits, so past any body cap.
-    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
-  }
-  if (r != GHTTP_OK) {
+  if (r != GHTTP_OK && r != GHTTP_ERR_LIMIT) {
     return r;
   }
   int minor = (p->kind == GHTTP_PARSE_REQUEST)
       ? ghttp_request_version(p->request)
       : ghttp_response_version(p->response);
-  GHTTP_HeaderFraming hf;
-  uint64_t length;
+  GHTTP_HeaderFraming hf = GHTTP_HF_NONE;
+  uint64_t length = 0;
   r = ghttp_framing_from_headers(headers, minor, &hf, &length);
-  if (r != GHTTP_OK) {
+  bool length_overflow = r == GHTTP_ERR_LIMIT;
+  if (r != GHTTP_OK && !length_overflow) {
     return r;
   }
 
@@ -493,8 +533,14 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
   }
 
   if (bodyless) {
+    // RFC 9112 section 6.3: the head ends the message whatever its
+    // Content-Length says, so a length too large to count frames nothing and
+    // is no limit; its syntax has still been checked.
     p->framing = GHTTP_FRAMING_NONE;
     p->state = ST_END_PENDING;
+  } else if (length_overflow) {
+    // Beyond 64 bits, so past any body cap.
+    return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
   } else if (hf == GHTTP_HF_CHUNKED) {
     p->framing = GHTTP_FRAMING_CHUNKED;
     p->state = ST_CHUNK_SIZE;
@@ -589,9 +635,10 @@ static GHTTP_Result chunk_size_byte(GHTTP_Parser * p, unsigned char c) {
       int d = hex_value(c);
       if (d >= 0) {
         if (p->chunk_size > (UINT64_MAX >> 4)) {
-          // Beyond 64 bits, so beyond any chunk cap.
-          return over(p, GHTTP_LIMIT_PART_CHUNK_SIZE,
-              GHTTP_LIMIT_MAX_CHUNK_SIZE);
+          // Beyond 64 bits, so beyond the body cap as well as the chunk cap:
+          // the body's, as a chunk over both caps is (chunk_line_done) and as
+          // a Content-Length beyond 64 bits is.
+          return over(p, GHTTP_LIMIT_PART_BODY, GHTTP_LIMIT_MAX_BODY_BYTES);
         }
         p->chunk_size = (p->chunk_size << 4) | (uint64_t)d;
         p->sz_digits++;

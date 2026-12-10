@@ -217,7 +217,10 @@ symbol carries the version namespace), `check-aliasing`, and `check-defects`,
 `check-hpack-tables` (the generated HPACK tables are what RFC 7541 says),
 `check-defects`, which plants defects in a copy of the source (accepting
 Content-Length with Transfer-Encoding, ignoring a limit twice, a limit reported
-as the wrong part of the message (once for each part), a result that
+as the wrong part of the message (once for each part), a size beyond 64 bits
+reported as a chunk size, Content-Length members that disagree hidden by an
+overflow, a length that frames no body refused, a request line's spaces read as
+the wrong element, a result that
 depends on where the input was split, an HTTP/2 flow-control off by one, an
 unbounded CONTINUATION run, an HPACK table-size update not enforced, a skipped
 stream-state check, an unmasked WebSocket frame accepted, UTF-8 not carried across
