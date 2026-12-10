@@ -15,7 +15,14 @@
  * gives one transcript, one output and one result; only the documented results;
  * an error is sticky and writes nothing more; everything written is a sequence
  * of frames the frame parser accepts; windows stay in range; a refused
- * allocation is OOM or changes nothing, and nothing leaks.
+ * allocation is OOM or changes nothing, and nothing leaks. With manual flow
+ * control the harness holds connection and stream credit apart, by a policy
+ * chosen from each stream's id (fuzz_h2_common.h), and after every event the
+ * receive accounting balances: window + credit not yet sent + credit held is
+ * what was configured, at the connection and at every stream still open.
+ *
+ * `make test` replays the committed corpus through this entry point
+ * (fuzz-replay), built with the ordinary compiler.
  *
  * Build with: make fuzz-h2conn
  * Run:        make fuzz-run-h2conn FUZZ_TIME=300

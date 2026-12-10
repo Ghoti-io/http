@@ -13,6 +13,9 @@
 #define GHOTI_IO_GHTTP_FUZZ_H2_COMMON_H
 
 #include "fuzz_common.h"
+#include "../../src/http/h2_internal.h"
+
+#include <map>
 
 namespace fuzz {
 
@@ -80,6 +83,61 @@ inline void check_output(const std::string & out, bool client) {
  * number's low bits pick), on DATA it echoes what the windows allow, so the
  * send side and flow control are exercised by whatever the input does.
  */
+/**
+ * Receive credit the application has not given back yet, per stream: what a
+ * server that buffers bodies holds. Which credit a stream holds, and for how
+ * long, is chosen by bits 1-2 of its id, so one input exercises every policy:
+ *
+ * - 0: both credits at once, with ghttp_h2_conn_consume();
+ * - 1: both at once, the connection's then the stream's;
+ * - 2: the connection's at once; the stream's held until the next event of
+ *   any kind, so across a later frame (DATA, a SETTINGS that moves the
+ *   windows, a PING);
+ * - 3: both held until the stream ends: END_STREAM, RST_STREAM either way,
+ *   or the end of the run (the stream may close first, and credit given back
+ *   for a closed stream must then move nothing).
+ */
+struct H2Held {
+  uint64_t conn = 0;
+  uint64_t stream = 0;
+};
+
+/**
+ * The receive accounting holds: at the connection and at every stream the
+ * peer has not ended, window + credit not yet sent + credit held is what was
+ * configured. Credit is never lost and never given twice. Checked only while
+ * the connection has not failed (a refused allocation stops it mid-update).
+ */
+inline void check_recv_accounting(GHTTP_H2Conn * c, const std::map<uint32_t, H2Held> & held,
+    bool manual) {
+  if (ghttp_h2_conn_error(c, nullptr, nullptr) != GHTTP_OK) {
+    return;
+  }
+  GHTTP_H2RecvAccounting a;
+  REQUIRE(ghttp_h2_conn_recv_accounting(c, 0, &a), "no connection accounting");
+  REQUIRE(a.window >= 0, "connection receive window below zero");
+  REQUIRE(static_cast<uint64_t>(a.window) + a.unreturned + a.held == a.configured,
+      "connection receive credit lost or given twice");
+  uint64_t model = 0;
+  for (const auto & [id, h] : held) {
+    model += h.conn;
+    if (ghttp_h2_conn_recv_accounting(c, id, &a)) {
+      // A stream's window may be negative: our SETTINGS lowering the initial
+      // window takes effect on the ACK, after the peer sent against the old
+      // one (RFC 9113 section 6.9.2).
+      REQUIRE(a.window + static_cast<int64_t>(a.unreturned + a.held)
+              == static_cast<int64_t>(a.configured),
+          "stream receive credit lost or given twice");
+      REQUIRE(a.held == h.stream, "stream credit held is not what the application holds");
+    }
+  }
+  REQUIRE(ghttp_h2_conn_recv_accounting(c, 0, &a), "no connection accounting");
+  // A stream that closed gave its held connection credit back, so the
+  // library can hold less than the application thinks; never more.
+  REQUIRE(a.held <= model, "connection credit held that the application does not hold");
+  REQUIRE(manual || a.held == 0, "credit held without manual flow control");
+}
+
 inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
     const std::vector<std::string> & pieces, const GHTTP_Allocator * alloc,
     bool send_first) {
@@ -102,6 +160,26 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
     if (r == GHTTP_ERR_OOM && run.result == GHTTP_OK) run.result = r;
     REQUIRE(r != GHTTP_ERR_INTERNAL, "a send returned an internal error");
   };
+  std::map<uint32_t, H2Held> held;
+  // Give back what is held, as the application would; for a stream that has
+  // closed that is accepted and moves nothing.
+  auto give = [&](uint32_t id, bool conn, bool stream) {
+    auto it = held.find(id);
+    if (it == held.end()) return;
+    if (conn && it->second.conn > 0) {
+      GHTTP_Result r = ghttp_h2_conn_consume_connection(c, id, it->second.conn);
+      REQUIRE(r != GHTTP_ERR_INVALID, "held connection credit refused");
+      note(r);
+      it->second.conn = 0;
+    }
+    if (stream && it->second.stream > 0) {
+      GHTTP_Result r = ghttp_h2_conn_consume_stream(c, id, it->second.stream);
+      REQUIRE(r != GHTTP_ERR_INVALID, "held stream credit refused");
+      note(r);
+      it->second.stream = 0;
+    }
+  };
+  auto policy = [](uint32_t id) { return (id >> 1) & 3; };
   if (send_first && role == GHTTP_H2_CLIENT) {
     GHTTP_Request * rq = nullptr;
     if (ghttp_request_create(alloc, &rq) == GHTTP_OK) {
@@ -144,6 +222,12 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
       REQUIRE(used <= piece.size() - off, "consumed more than was given");
       off += used;
       REQUIRE(ev.size == sizeof(GHTTP_H2Event), "event size");
+      if (ev.type != GHTTP_H2_EVENT_NEED_MORE) {
+        // Policy 2: the stream credit held across one event goes back now.
+        for (auto & [id, h] : held) {
+          if (policy(id) == 2) give(id, false, true);
+        }
+      }
       if (ev.type != GHTTP_H2_EVENT_NEED_MORE) t += "E" + std::to_string(ev.type) + " s" + std::to_string(ev.stream_id)
           + " e" + std::to_string(ev.end_stream) + " i" + std::to_string(ev.interim)
           + " c" + std::to_string(ev.error_code) + " l" + std::to_string(ev.last_stream_id)
@@ -188,14 +272,21 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
             note(ghttp_h2_conn_send_data(c, ev.stream_id, ev.data, ev.data_len, 0, &acc));
           }
           if (limits.manual_flow_control && ev.data_len > 0) {
-            // Every other stream returns its two credits apart, as a server
-            // that buffers a body does: the connection's first, then the
-            // stream's.
-            if ((ev.stream_id >> 1) & 1) {
-              note(ghttp_h2_conn_consume_connection(c, ev.stream_id, ev.data_len));
-              note(ghttp_h2_conn_consume_stream(c, ev.stream_id, ev.data_len));
-            } else {
-              note(ghttp_h2_conn_consume(c, ev.stream_id, ev.data_len));
+            H2Held & h = held[ev.stream_id];
+            h.conn += ev.data_len;
+            h.stream += ev.data_len;
+            switch (policy(ev.stream_id)) {
+              case 0: {
+                GHTTP_Result r = ghttp_h2_conn_consume(c, ev.stream_id, ev.data_len);
+                REQUIRE(r != GHTTP_ERR_INVALID, "held credit refused");
+                note(r);
+                h.conn -= ev.data_len;
+                h.stream -= ev.data_len;
+                break;
+              }
+              case 1: give(ev.stream_id, true, true); break;
+              case 2: give(ev.stream_id, true, false); break;
+              default: break;
             }
           }
           break;
@@ -208,13 +299,23 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
         default:
           break;
       }
+      if (ev.stream_id != 0 && (ev.end_stream || ev.type == GHTTP_H2_EVENT_STREAM_RESET
+              || ev.type == GHTTP_H2_EVENT_STREAM_ERROR)) {
+        give(ev.stream_id, true, true);  // policy 3: the stream has ended
+      }
       drain();
+      check_recv_accounting(c, held, limits.manual_flow_control != 0);
       REQUIRE(ghttp_h2_conn_connection_send_window(c) <= static_cast<int64_t>(GHTTP_H2_MAX_WINDOW),
           "send window above 2^31-1");
       REQUIRE(ghttp_h2_conn_connection_recv_window(c) >= 0, "receive window below zero");
     } while (ev.type != GHTTP_H2_EVENT_NEED_MORE);
     if (failed) break;
   }
+  check_recv_accounting(c, held, limits.manual_flow_control != 0);
+  for (auto & entry : held) {
+    give(entry.first, true, true);
+  }
+  check_recv_accounting(c, held, limits.manual_flow_control != 0);
   drain();
   check_output(run.output, role == GHTTP_H2_CLIENT);
   ghttp_h2_conn_destroy(c);

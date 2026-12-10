@@ -963,6 +963,58 @@ plant h2-goaway-debug-over-the-peers-frame-size src/http/h2conn.c testH2conn \
   '  // (section 4.2); the frame writer bounds only by the protocol'"'"'s maximum.
   if (0) {'
 
+# A defect only a fuzz harness's invariant sees: the harness named is replayed
+# over its committed corpus (the fuzz-replay gate), which has to abort with the
+# invariant named.
+replay_plant() {
+  name=$1 file=$2 harness=$3 expect=$4 old=$5 new=$6
+  dir="$SCRATCH/$name"
+  cp -a "$SCRATCH/control" "$dir"
+  mkdir -p "$dir/tests/fuzz/corpus"
+  cp -a "$ROOT/tests/fuzz/corpus/$harness" "$dir/tests/fuzz/corpus/"
+  python3 - "$dir/$file" "$old" "$new" <<'PY'
+import sys
+path, old, new = sys.argv[1:4]
+text = open(path).read()
+if text.count(old) != 1:
+    sys.stderr.write("anchor matched %d times in %s\n" % (text.count(old), path))
+    sys.exit(3)
+open(path, "w").write(text.replace(old, new))
+PY
+  if [ $? -ne 0 ]; then
+    printf 'check-defects: %s: THE PATCH DID NOT APPLY (stale anchor), nothing was tested\n' "$name" >&2
+    fail=1
+    return
+  fi
+  touch "$dir/$file"
+  rm -rf "$dir/$BUILD_DIR"/apps/fuzz-replay "$dir/$BUILD_DIR"/apps/*.a \
+    "$dir/$BUILD_DIR"/apps/*.so*
+  if ( cd "$dir" && "$MAKE_CMD" --no-print-directory fuzz-replay \
+      FUZZ_REPLAY_NAMES="$harness" $MARGS ) > "$dir.log" 2>&1; then
+    printf '\033[0;31mcheck-defects: %s: the replay PASSED with the defect planted\033[0m\n' "$name" >&2
+    fail=1
+  elif grep -q "http invariant broken: $expect" "$dir.log"; then
+    printf 'check-defects: %s: caught by the %s replay (%s)\n' "$name" "$harness" "$expect"
+  else
+    printf '\033[0;31mcheck-defects: %s: the replay failed, but not with "%s" - read %s\033[0m\n' \
+      "$name" "$expect" "$dir.log" >&2
+    tail -20 "$dir.log" >&2
+    trap - EXIT
+    fail=1
+  fi
+}
+
+# Connection credit still held when a stream closes goes back to the
+# connection; without it the window shrinks for good. Seen by the h2 harness's
+# receive-accounting invariant over the held-credit seeds.
+replay_plant h2-closed-stream-keeps-its-held-connection-credit src/http/h2conn.c h2conn \
+  'connection receive credit lost or given twice' \
+  '      if (held > 0) {
+        // Data the application will never consume must not leak window.
+        r = credit_connection(c, held);
+      }' \
+  '      (void)held;'
+
 # The generated HPACK tables are checked against the RFC by a gate of their
 # own, not by a unit test: plant a changed Huffman code in a copy and require
 # that gate to fail (and to pass on the copy before it).

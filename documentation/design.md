@@ -184,3 +184,20 @@ reads it; the unread body then holds only its own stream's window.
 - *Batched as before.* Credit still goes out as WINDOW_UPDATE frames batched
   until at least half a window is owed, separately for the connection and for
   each stream, and none is sent for a stream the peer has ended.
+- *The fuzzer holds credit, and checks the books after every event.* The h2
+  harness returns credit by a policy chosen from each stream's id: both at
+  once in one call or two, the connection's at once and the stream's across
+  the next event, or both held until the stream ends or the run does, so
+  credit is held across later DATA, a SETTINGS acknowledgment that moves the
+  windows, END_STREAM, RST_STREAM and the stream's close. After every event it
+  checks that window, credit not yet sent and credit held add up to what was
+  configured, at the connection and at each stream the peer has not ended,
+  and that the stream credit the codec holds is what the application holds.
+  The counts are read through an internal accessor, not the public API.
+- *The committed corpora are replayed by `make test`.* `fuzz-replay` builds
+  every harness with the ordinary compiler and warning flags, against the
+  archive, with a small standalone driver in place of libFuzzer, and feeds
+  each committed corpus file through it once; a corpus with no files fails.
+  So a harness's invariants run under the compiler that decides, every
+  commit, and an input a fuzzer once found stays a test. The instrumented
+  libFuzzer build (`make fuzz`, clang) stays the tool for campaigns.
