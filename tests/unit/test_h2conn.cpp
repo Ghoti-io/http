@@ -1741,6 +1741,28 @@ TEST(H2Goaway, AStreamThatWasRefusedIsNotNamedByTheGoawayEither) {
   EXPECT_EQ(goaway_lasts(o.wrote()), (std::vector<uint32_t>{1}));
 }
 
+TEST(H2Goaway, ShutdownDebugDataMustFitThePeersFrameSize_Section4_2) {
+  {
+    OpenServer o;
+    std::string big(16384 - 8 + 1, 'd');
+    EXPECT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, big.data(), big.size()),
+        GHTTP_ERR_INVALID);
+    EXPECT_TRUE(o.wrote().empty()) << "nothing is sent";
+    EXPECT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, big.data(), big.size() - 1),
+        GHTTP_OK) << "exactly a frame's worth";
+    auto fs = o.wrote();
+    ASSERT_EQ(fs.size(), 1u);
+    EXPECT_EQ(fs[0].payload.size(), 16384u);
+  }
+  {
+    // A peer that accepts larger frames accepts a longer GOAWAY.
+    OpenServer o(limits(), {{GHTTP_H2_SETTINGS_MAX_FRAME_SIZE, 20000}});
+    std::string big(16384 - 8 + 1, 'd');
+    EXPECT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, big.data(), big.size()),
+        GHTTP_OK);
+  }
+}
+
 TEST(H2Goaway, AGoawayThatRaisesTheLastStreamIdIsAProtocolError_Section6_8) {
   Side c(GHTTP_H2_CLIENT);
   c.feed(settings({}));

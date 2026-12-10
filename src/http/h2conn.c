@@ -2012,6 +2012,11 @@ GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * c, uint32_t error_code,
   if (c->failed != GHTTP_OK) {
     return c->failed;
   }
+  // A frame larger than the peer's SETTINGS_MAX_FRAME_SIZE is an error to it
+  // (section 4.2); the frame writer bounds only by the protocol's maximum.
+  if (debug_len > c->peer.max_frame_size - 8) {
+    return GHTTP_ERR_INVALID;
+  }
   uint32_t last = goaway_id(c);
   GHTTP_Result r = ghttp_h2_write_goaway(c->out, last, error_code, debug, debug_len);
   if (r == GHTTP_ERR_OOM) {

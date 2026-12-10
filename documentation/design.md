@@ -87,9 +87,11 @@ REFUSED_STREAM, so the client may retry them elsewhere.
   it is `GHTTP_ERR_INVALID`. At a client too: the section describes it for a
   server, and a client here has no streams of the peer's to wait for, since
   push is never enabled.
-- *Its debug data fits the peer's frame size.* A frame over the peer's
-  SETTINGS_MAX_FRAME_SIZE is an error to it (section 4.2), so longer debug
-  data is refused rather than sent.
+- *The debug data of both frames fits the peer's frame size.* A frame over
+  the peer's SETTINGS_MAX_FRAME_SIZE is an error to it (section 4.2), which
+  would turn a graceful close into an abrupt one, so longer debug data is
+  refused rather than sent, by the announcement and by
+  `ghttp_h2_conn_shutdown()` alike.
 
 ## Connection credit and stream credit, returned apart (HTTP/2)
 

@@ -583,6 +583,12 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_announce_shutdown(
  * in flight; the caller closes it when that is done. The last stream id of a
  * GOAWAY never rises (RFC 9113 section 6.8): a later call, and the GOAWAY a
  * connection error sends, carry the id of the first one or lower.
+ *
+ * @param debug Additional debug data for the frame, or NULL with @p debug_len 0.
+ * @return GHTTP_OK. GHTTP_ERR_INVALID for a NULL connection, or for debug data
+ *   longer than the peer's SETTINGS_MAX_FRAME_SIZE less the 8 octets before
+ *   it (a larger frame is an error to the peer, section 4.2); nothing is sent
+ *   then. The connection's error if it has failed; GHTTP_ERR_OOM.
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * conn,
     uint32_t error_code, const void * debug, size_t debug_len);

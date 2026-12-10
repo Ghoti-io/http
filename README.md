@@ -225,7 +225,7 @@ fragments, a fragmented control frame allowed, an inflate bomb limit off, a sett
 accepted from a client, a `:protocol` without the setting, a tunnel that ignores
 END_STREAM, a handshake key accepted over HTTP/2, a graceful-shutdown GOAWAY that
 names the real last stream first, stream credit returned by a connection-only
-consume) and
+consume, GOAWAY debug data over the peer's frame size) and
 requires the tests to go red for each, and
 `check-oracle`, which parses a generated corpus (valid and invalid) with this
 library and with llhttp, h11 and Go's net/http in one pinned container image

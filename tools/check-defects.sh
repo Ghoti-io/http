@@ -791,6 +791,13 @@ plant h2-connection-consume-returns-stream-credit src/http/h2conn.c testH2conn \
   '  if (r == GHTTP_OK && stream) {' \
   '  if (r == GHTTP_OK && (stream || connection)) {'
 
+plant h2-goaway-debug-over-the-peers-frame-size src/http/h2conn.c testH2conn \
+  'H2Goaway.ShutdownDebugDataMustFitThePeersFrameSize_Section4_2' \
+  '  // (section 4.2); the frame writer bounds only by the protocol'"'"'s maximum.
+  if (debug_len > c->peer.max_frame_size - 8) {' \
+  '  // (section 4.2); the frame writer bounds only by the protocol'"'"'s maximum.
+  if (0) {'
+
 # The generated HPACK tables are checked against the RFC by a gate of their
 # own, not by a unit test: plant a changed Huffman code in a copy and require
 # that gate to fail (and to pass on the copy before it).
