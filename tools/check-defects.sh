@@ -443,6 +443,16 @@ plant h2-refusals-not-counted src/http/h2conn.c testH2conn \
     r = GHTTP_OK;  // PLANTED: not counted
   }'
 
+plant h2-no-rfc7540-priorities-value-two-accepted src/http/h2conn.c testH2conn \
+  'H2Priorities.APeersValueIsZeroOrOneAndAnythingElseIsAProtocolError_Rfc9218Section2_1' \
+  '        return proto(c, "SETTINGS_NO_RFC7540_PRIORITIES is neither 0 nor 1");' \
+  '        (void)0;  // PLANTED: any value is taken'
+
+plant h2-no-rfc7540-priorities-not-sent src/http/h2conn.c testH2conn \
+  'H2Priorities.AServerSaysInItsFirstSettingsThatItIgnoresRfc7540Priorities_Rfc9218Section2_1' \
+  '    if (c->local.no_rfc7540_priorities) {' \
+  '    if (c->local.no_rfc7540_priorities && 0) {'
+
 # WebSocket (story 3c). The four the spec names, and the rest of the checks that
 # a frame codec is judged by: each is one condition removed or one constant
 # changed, and each is caught by the test written for the rule it breaks.

@@ -38,6 +38,11 @@
  * value 1 is a connection error, and the value 0 (which some libraries send in
  * every first SETTINGS) is ignored.
  *
+ * The priority scheme of RFC 7540 is ignored, and a server says so in its
+ * first SETTINGS with SETTINGS_NO_RFC7540_PRIORITIES = 1 (RFC 9218 section
+ * 2.1). A value other than 0 or 1 from either peer is a connection error
+ * PROTOCOL_ERROR.
+ *
  * Only the prior-knowledge start (RFC 9113 section 3.3) exists: the client
  * connection preface "PRI * HTTP/2.0", then SETTINGS. The `Upgrade: h2c` path
  * was removed from the protocol and is not here.
@@ -137,7 +142,10 @@ typedef enum GHTTP_H2Role {
   GHTTP_H2_SERVER
 } GHTTP_H2Role;
 
-/** A set of the six SETTINGS of RFC 9113 section 6.5.2, and the one of RFC 8441. */
+/**
+ * A set of the six SETTINGS of RFC 9113 section 6.5.2, and those of RFC 8441
+ * and RFC 9218.
+ */
 typedef struct GHTTP_H2Settings {
   size_t size;  ///< sizeof(GHTTP_H2Settings); set by _default().
   uint32_t header_table_size;       ///< Default 4096.
@@ -152,7 +160,12 @@ typedef struct GHTTP_H2Settings {
    * what they were.
    */
   uint32_t enable_connect_protocol;
-  uint32_t reserved32;
+  /**
+   * SETTINGS_NO_RFC7540_PRIORITIES (RFC 9218 section 2.1): 0 or 1; default 0.
+   * A server here sends 1, since PRIORITY is ignored. Nothing here acts on the
+   * peer's value. Taken out of the reserved members.
+   */
+  uint32_t no_rfc7540_priorities;
   uint64_t reserved[3];
 } GHTTP_H2Settings;
 

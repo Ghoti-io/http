@@ -652,6 +652,7 @@ GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
   c->local.max_frame_size = (uint32_t)l->max_frame_size;
   c->local.max_header_list_size = (uint32_t)l->max_header_list_bytes;
   c->local.enable_connect_protocol = l->enable_connect_protocol ? 1u : 0u;
+  c->local.no_rfc7540_priorities = role == GHTTP_H2_SERVER ? 1u : 0u;
 
   c->next_local_id = 1;
   c->send_window = GHTTP_H2_DEFAULT_WINDOW;
@@ -664,8 +665,8 @@ GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
   if (role == GHTTP_H2_CLIENT) {
     r = ghttp_buffer_append(c->out, GHTTP_H2_PREFACE, GHTTP_H2_PREFACE_SIZE);
   }
-  uint16_t ids[7];
-  uint32_t vals[7];
+  uint16_t ids[8];
+  uint32_t vals[8];
   size_t n = 0;
   if (r == GHTTP_OK) {
     if (c->local.header_table_size != 4096) {
@@ -690,6 +691,10 @@ GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
     vals[n++] = c->local.max_header_list_size;
     if (c->local.enable_connect_protocol) {
       ids[n] = GHTTP_H2_SETTINGS_ENABLE_CONNECT_PROTOCOL;
+      vals[n++] = 1;
+    }
+    if (c->local.no_rfc7540_priorities) {
+      ids[n] = GHTTP_H2_SETTINGS_NO_RFC7540_PRIORITIES;
       vals[n++] = 1;
     }
     r = ghttp_h2_write_settings(c->out, ids, vals, n, 0);
@@ -1207,6 +1212,14 @@ static GHTTP_Result apply_peer_setting(
       break;
     case GHTTP_H2_SETTINGS_MAX_HEADER_LIST_SIZE:
       c->peer.max_header_list_size = v;
+      break;
+    case GHTTP_H2_SETTINGS_NO_RFC7540_PRIORITIES:
+      // RFC 9218 section 2.1. A change after the first frame MAY be treated
+      // as an error; nothing here depends on the value, so it is not.
+      if (v > 1) {
+        return proto(c, "SETTINGS_NO_RFC7540_PRIORITIES is neither 0 nor 1");
+      }
+      c->peer.no_rfc7540_priorities = v;
       break;
     case GHTTP_H2_SETTINGS_ENABLE_CONNECT_PROTOCOL:
       // RFC 8441 section 3.

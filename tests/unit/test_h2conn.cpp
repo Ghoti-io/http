@@ -9,6 +9,7 @@
  * Copyright 2026 by Corey Pennycuff
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 
@@ -2864,6 +2865,56 @@ TEST(H2SplitCredit, AResetStreamReturnsOnlyTheConnectionCreditStillHeld) {
   o.wrote();
   EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535)
       << "30000 held and 10000 already back: never 50000 (the window would pass its size)";
+}
+
+// ---- SETTINGS_NO_RFC7540_PRIORITIES: RFC 9218 section 2.1 --------------------
+
+/** The settings of the first frame of @p frames, as (identifier, value). */
+static std::vector<std::pair<uint16_t, uint32_t>> first_settings(const std::vector<OutFrame> & frames) {
+  std::vector<std::pair<uint16_t, uint32_t>> out;
+  EXPECT_FALSE(frames.empty());
+  if (frames.empty()) return out;
+  EXPECT_EQ(frames[0].type, GHTTP_H2_SETTINGS);
+  for (size_t i = 0; i + 6 <= frames[0].payload.size(); i += 6) {
+    out.push_back({static_cast<uint16_t>((static_cast<uint8_t>(frames[0].payload[i]) << 8)
+                       | static_cast<uint8_t>(frames[0].payload[i + 1])),
+        frames[0].u32at(i + 2)});
+  }
+  return out;
+}
+
+TEST(H2Priorities, AServerSaysInItsFirstSettingsThatItIgnoresRfc7540Priorities_Rfc9218Section2_1) {
+  const std::pair<uint16_t, uint32_t> none_of_7540{0x9, 1};
+  Side s(GHTTP_H2_SERVER);
+  auto sent = first_settings(s.frames());
+  EXPECT_EQ(std::count(sent.begin(), sent.end(), none_of_7540), 1);
+  GHTTP_H2Settings local;
+  ghttp_h2_conn_local_settings(s.c, &local);
+  EXPECT_EQ(local.no_rfc7540_priorities, 1u);
+
+  Side c(GHTTP_H2_CLIENT);
+  for (auto & e : first_settings(c.frames())) EXPECT_NE(e.first, 0x9);
+  ghttp_h2_conn_local_settings(c.c, &local);
+  EXPECT_EQ(local.no_rfc7540_priorities, 0u);
+}
+
+TEST(H2Priorities, APeersValueIsZeroOrOneAndAnythingElseIsAProtocolError_Rfc9218Section2_1) {
+  for (GHTTP_H2Role role : {GHTTP_H2_SERVER, GHTTP_H2_CLIENT}) {
+    const std::string open = role == GHTTP_H2_SERVER ? std::string(GHTTP_H2_PREFACE) : std::string();
+    for (uint32_t v : {0u, 1u}) {
+      Side s(role);
+      s.feed(open + settings({{GHTTP_H2_SETTINGS_NO_RFC7540_PRIORITIES, v}}));
+      EXPECT_EQ(s.events, (Events{"SETTINGS"})) << v;
+      GHTTP_H2Settings peer;
+      ghttp_h2_conn_peer_settings(s.c, &peer);
+      EXPECT_EQ(peer.no_rfc7540_priorities, v);
+    }
+    for (uint32_t v : {2u, 0xffffffffu}) {
+      Side s(role);
+      s.feed(open + settings({{GHTTP_H2_SETTINGS_NO_RFC7540_PRIORITIES, v}}));
+      EXPECT_EQ(s.events, (Events{"ERROR CORRUPT PROTOCOL_ERROR"})) << v;
+    }
+  }
 }
 
 // ---- Refusals the application makes because of the peer -----------------------
