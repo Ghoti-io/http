@@ -33,7 +33,7 @@
  * block that cannot be decoded, or a name or value over its cap, leaves the
  * decoder failed for good: it returns the same error to every later call,
  * which is what RFC 9113 section 4.3 asks of a connection. A header list that
- * is too large, or has too many fields, is different: the block is decoded to
+ * is too large, or has too many fields or cookie fields, is different: the block is decoded to
  * its end and the decoder stays usable, so that only the message is lost (RFC
  * 9113 section 10.5.1). ghttp_hpack_decoder_excess() tells the two apart.
  *
@@ -81,15 +81,23 @@ typedef struct GHTTP_HpackLimits {
   size_t max_header_list_bytes;
   /** One decoded name or value, after Huffman expansion. */
   size_t max_field_bytes;
-  /** Fields in one header block. */
+  /** Fields in one header block, `cookie` fields not counted. */
   size_t max_header_count;
-  uint64_t reserved[4];  ///< Zero; for later versions.
+  /**
+   * `cookie` fields in one header block. RFC 9113 section 8.2.3 lets a sender
+   * split the Cookie field into one field per cookie to compress it better, and
+   * browsers do, so a count of them says nothing about the other fields. Their
+   * octets count in max_header_list_bytes like any field's.
+   */
+  size_t max_cookie_fields;
+  uint64_t reserved[3];  ///< Zero; for later versions.
 } GHTTP_HpackLimits;
 
 #define GHTTP_HPACK_DEFAULT_MAX_TABLE_SIZE 4096u
 #define GHTTP_HPACK_DEFAULT_MAX_HEADER_LIST_BYTES 65536u
 #define GHTTP_HPACK_DEFAULT_MAX_FIELD_BYTES 16384u
 #define GHTTP_HPACK_DEFAULT_MAX_HEADER_COUNT 100u
+#define GHTTP_HPACK_DEFAULT_MAX_COOKIE_FIELDS 256u
 
 /**
  * Which bound the last decoded block went over, when the decoder went on to
@@ -99,7 +107,8 @@ typedef struct GHTTP_HpackLimits {
 typedef enum GHTTP_HpackExcess {
   GHTTP_HPACK_EXCESS_NONE = 0,    ///< None, or the decoder failed.
   GHTTP_HPACK_EXCESS_LIST_BYTES,  ///< GHTTP_HpackLimits::max_header_list_bytes.
-  GHTTP_HPACK_EXCESS_FIELD_COUNT  ///< GHTTP_HpackLimits::max_header_count.
+  GHTTP_HPACK_EXCESS_FIELD_COUNT,  ///< GHTTP_HpackLimits::max_header_count.
+  GHTTP_HPACK_EXCESS_COOKIE_COUNT  ///< GHTTP_HpackLimits::max_cookie_fields.
 } GHTTP_HpackExcess;
 
 /** Fill @p limits with the defaults. */
@@ -181,7 +190,8 @@ GHTTP_API GHTTP_Result ghttp_hpack_decoder_set_max_table_size(
  *   GHTTP_ERR_LIMIT when a limit would be exceeded; GHTTP_ERR_OOM.
  *
  *   GHTTP_ERR_LIMIT is two cases, told apart by ghttp_hpack_decoder_excess().
- *   For the header list (RFC 9113 section 6.5.2) or the number of fields, the
+ *   For the header list (RFC 9113 section 6.5.2), the number of fields or the
+ *   number of `cookie` fields, the
  *   whole block has been decoded and every insertion and eviction in it
  *   applied, so the table agrees with the peer's and the decoder is usable:
  *   @p out holds the fields before the one that passed the bound, and nothing

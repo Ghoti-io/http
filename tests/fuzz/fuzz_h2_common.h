@@ -29,7 +29,7 @@ inline GHTTP_H2Limits h2_limits_for(uint8_t profile) {
     case 2: l.initial_window_size = 10; l.connection_window = 65535;
             l.manual_flow_control = 1; break;
     case 3: l.max_header_list_bytes = 100; l.max_header_count = 3;
-            l.max_field_bytes = 16; break;
+            l.max_field_bytes = 16; l.max_cookie_fields = 1; break;
     case 4: l.max_continuation_frames = 1; l.max_header_block_bytes = 60; break;
     case 5: l.max_rst_per_interval = 2; l.max_settings_per_interval = 3;
             l.max_ping_per_interval = 2; l.max_empty_data_frames = 2;

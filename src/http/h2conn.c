@@ -216,6 +216,7 @@ void ghttp_h2_limits_default(GHTTP_H2Limits * l) {
   l->interval_ms = GHTTP_H2_DEFAULT_INTERVAL_MS;
   l->enable_connect_protocol = 0;
   l->max_protocol_bytes = GHTTP_H2_DEFAULT_MAX_PROTOCOL_BYTES;
+  l->max_cookie_fields = GHTTP_H2_DEFAULT_MAX_COOKIE_FIELDS;
 }
 
 // ---------------------------------------------------------------------------
@@ -548,7 +549,7 @@ static GHTTP_Result normalise_limits(GHTTP_H2Limits * dst, const GHTTP_H2Limits 
       // Only a server sends SETTINGS_ENABLE_CONNECT_PROTOCOL (checked by the
       // caller, which knows the role); a flag is 0 or 1.
       || (dst->enable_connect_protocol != 0 && dst->enable_connect_protocol != 1)
-      || dst->max_protocol_bytes == 0) {
+      || dst->max_protocol_bytes == 0 || dst->max_cookie_fields == 0) {
     return GHTTP_ERR_INVALID;
   }
   return GHTTP_OK;
@@ -606,6 +607,7 @@ GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
   hl.max_header_list_bytes = l->max_header_list_bytes;
   hl.max_field_bytes = l->max_field_bytes;
   hl.max_header_count = l->max_header_count;
+  hl.max_cookie_fields = l->max_cookie_fields;
   GHTTP_HpackLimits el = hl;
   el.max_table_size = l->max_encoder_table_size;
 

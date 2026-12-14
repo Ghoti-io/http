@@ -74,8 +74,8 @@
  * carries on; the RST_STREAM has been queued. A reset by the peer is
  * GHTTP_H2_EVENT_STREAM_RESET.
  *
- * A header section over GHTTP_H2Limits::max_header_list_bytes or
- * max_header_count (a request, a response or a trailer section) is a stream
+ * A header section over GHTTP_H2Limits::max_header_list_bytes,
+ * max_header_count or max_cookie_fields (a request, a response or a trailer section) is a stream
  * error ENHANCE_YOUR_CALM, counted with the resets: the block is decoded to
  * its end, so the compression state is kept (RFC 9113 section 10.5.1). A
  * field over max_field_bytes, a block over max_header_block_bytes or
@@ -199,7 +199,10 @@ typedef struct GHTTP_H2Limits {
   size_t max_header_block_bytes;
   /** CONTINUATION frames in one header block. */
   uint32_t max_continuation_frames;
-  /** Fields in one header block. A block with more is a stream error. */
+  /**
+   * Fields in one header block, `cookie` fields not counted. A block with more
+   * is a stream error.
+   */
   size_t max_header_count;
   /** One decoded field name or value. */
   size_t max_field_bytes;
@@ -235,8 +238,8 @@ typedef struct GHTTP_H2Limits {
    * RST_STREAM frames: the rapid-reset limit (CVE-2023-44487). Counted are the
    * frames the peer sends and the ones this endpoint sends because of what
    * the peer sent (a malformed request, a refused stream, a flow-control
-   * violation), and every header block over max_header_list_bytes or
-   * max_header_count, whatever became of its stream; a reset the application asks for is not counted, nor is the
+   * violation), and every header block over max_header_list_bytes,
+   * max_header_count or max_cookie_fields, whatever became of its stream; a reset the application asks for is not counted, nor is the
    * REFUSED_STREAM answering a stream above the last id of a GOAWAY this
    * endpoint sent (RFC 9113 section 6.8 lets those be discarded; the output
    * limit still bounds them).
@@ -274,7 +277,14 @@ typedef struct GHTTP_H2Limits {
    * error ENHANCE_YOUR_CALM. The default holds any registered Upgrade token.
    */
   size_t max_protocol_bytes;
-  uint64_t reserved[3];
+  /**
+   * `cookie` fields in one header block; a block with more is a stream error,
+   * and 0 is GHTTP_ERR_INVALID, as for max_header_count. A sender may split the
+   * Cookie field into one field per cookie (RFC 9113 section 8.2.3), so these
+   * have a cap of their own; their octets count in max_header_list_bytes.
+   */
+  size_t max_cookie_fields;
+  uint64_t reserved[2];
 } GHTTP_H2Limits;
 
 #define GHTTP_H2_DEFAULT_MAX_HEADER_LIST_BYTES 65536u
@@ -297,6 +307,7 @@ typedef struct GHTTP_H2Limits {
 #define GHTTP_H2_DEFAULT_MAX_IGNORED_WINDOW_UPDATES_PER_INTERVAL 1000u
 #define GHTTP_H2_DEFAULT_INTERVAL_MS 10000u
 #define GHTTP_H2_DEFAULT_MAX_PROTOCOL_BYTES 64u
+#define GHTTP_H2_DEFAULT_MAX_COOKIE_FIELDS 256u
 
 GHTTP_API void ghttp_h2_limits_default(GHTTP_H2Limits * limits);
 

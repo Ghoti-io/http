@@ -214,6 +214,11 @@ exact, and the connection reports a stream error ENHANCE_YOUR_CALM.
 
 **Decisions.**
 
+- *Cookie crumbs have a count of their own.* Browsers send one `cookie` field
+  per cookie (RFC 9113 section 8.2.3), so counting them as fields refuses
+  honest requests to a site with many cookies, and not counting them leaves the
+  number of fields unbounded but for the list size. `max_cookie_fields` is
+  256; the octets count in the list either way.
 - *The field count is treated as the list size is.* Both measure what the
   application would have been handed; neither affects the compression state.
 - *What ends the connection is what would have to be buffered or decoded

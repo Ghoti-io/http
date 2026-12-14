@@ -355,6 +355,7 @@ static void run_hd(const char * id, size_t table, const unsigned char * data, si
   lim.max_header_list_bytes = (size_t)1 << 30;
   lim.max_field_bytes = (size_t)1 << 30;
   lim.max_header_count = (size_t)1 << 20;
+  lim.max_cookie_fields = (size_t)1 << 20;
   lim.max_table_size = table;
   GHTTP_HpackDecoder * d = NULL;
   GHTTP_Headers * h = NULL;

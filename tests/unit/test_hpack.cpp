@@ -509,6 +509,44 @@ TEST(HpackLimits, TheFieldCountIsCapped) {
   EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_NONE);
 }
 
+TEST(HpackLimits, CookieFieldsHaveACountOfTheirOwn_Rfc9113Section8_2_3) {
+  GHTTP_HpackLimits lim;
+  ghttp_hpack_limits_default(&lim);
+  EXPECT_EQ(lim.max_cookie_fields, static_cast<size_t>(GHTTP_HPACK_DEFAULT_MAX_COOKIE_FIELDS));
+  lim.max_header_count = 1;
+  lim.max_cookie_fields = 3;
+  Enc e;
+  const std::string crumb = e.field("cookie", "a=1", GHTTP_HPACK_INDEX_NONE);
+  const std::string field = e.field("x", "y", GHTTP_HPACK_INDEX_NONE);
+  {
+    Dec d(4096, &lim);
+    List l;
+    EXPECT_EQ(d.decode(crumb + field + crumb + crumb, &l), GHTTP_OK) << "n crumbs and n fields";
+    EXPECT_EQ(l.size(), 4u);
+  }
+  {
+    Dec d(4096, &lim);
+    List l;
+    EXPECT_EQ(d.decode(field + crumb + crumb + crumb + crumb, &l), GHTTP_ERR_LIMIT);
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_COOKIE_COUNT);
+    EXPECT_FALSE(ghttp_hpack_decoder_failed(d.d));
+    EXPECT_EQ(l.size(), 4u);
+  }
+  {
+    Dec d(4096, &lim);
+    EXPECT_EQ(d.decode(crumb + field + field), GHTTP_ERR_LIMIT) << "crumbs make no room";
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_FIELD_COUNT);
+  }
+  {
+    // Only the name `cookie` is one: set-cookie and cookie2 are ordinary fields.
+    Dec d(4096, &lim);
+    EXPECT_EQ(d.decode(e.field("cookie2", "a", GHTTP_HPACK_INDEX_NONE)
+                  + e.field("cookie2", "a", GHTTP_HPACK_INDEX_NONE)),
+        GHTTP_ERR_LIMIT);
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_FIELD_COUNT);
+  }
+}
+
 TEST(HpackLimits, TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2) {
   GHTTP_HpackLimits lim;
   ghttp_hpack_limits_default(&lim);

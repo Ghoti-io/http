@@ -12,7 +12,7 @@
  * the table is never larger than its maximum, and its size is the sum of its
  * entries; a block that decodes is one a fresh encoder's output for the same
  * list decodes to the same list (so the decoder never accepts a list it
- * cannot reproduce); a block over the list or field-count bound leaves the
+ * cannot reproduce); a block over the list, field-count or cookie-count bound leaves the
  * decoder usable with the table an unbounded decoder has after the same
  * blocks, and puts out a prefix of that decoder's list; a refused allocation
  * is OOM or changes nothing; nothing leaks.
@@ -31,7 +31,7 @@ GHTTP_HpackLimits limits_for(uint8_t p) {
   GHTTP_HpackLimits l;
   ghttp_hpack_limits_default(&l);
   switch (p & 7) {
-    case 1: l.max_header_count = 3; break;
+    case 1: l.max_header_count = 3; l.max_cookie_fields = 2; break;
     case 2: l.max_header_list_bytes = 120; break;
     case 3: l.max_field_bytes = 8; break;
     case 4: l.max_table_size = 64; break;
@@ -78,6 +78,7 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
     GHTTP_HpackLimits open = lim;
     open.max_header_list_bytes = SIZE_MAX / 2;
     open.max_header_count = SIZE_MAX / 2;
+    open.max_cookie_fields = SIZE_MAX / 2;
     REQUIRE(ghttp_hpack_decoder_create(nullptr, &open, table, &model) == GHTTP_OK, "model");
   }
   for (const std::string & b : blocks) {
@@ -136,6 +137,7 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
         big.max_header_list_bytes = SIZE_MAX / 2;
         big.max_field_bytes = SIZE_MAX / 2;
         big.max_header_count = SIZE_MAX / 2;
+        big.max_cookie_fields = SIZE_MAX / 2;
         REQUIRE(ghttp_hpack_encoder_create(nullptr, &big, 4096, &e) == GHTTP_OK, "encoder");
         REQUIRE(ghttp_hpack_decoder_create(nullptr, &big, 4096, &d2) == GHTTP_OK, "decoder");
         REQUIRE(ghttp_buffer_create(nullptr, &buf) == GHTTP_OK, "buffer");

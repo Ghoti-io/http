@@ -386,19 +386,19 @@ plant h2-reset-in-block-not-discarded src/http/h2conn.c testH2conn \
 plant h2-oversize-block-stops-the-decoder src/http/hpack.c testH2conn \
   'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
   '    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
-      count++;' \
+      cookies += cookie ? 1u : 0u;' \
   '    if (d->excess != GHTTP_HPACK_EXCESS_NONE) {
       return GHTTP_OK;  // PLANTED: stop at the bound
     }
     if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
-      count++;'
+      cookies += cookie ? 1u : 0u;'
 
 plant h2-dropped-fields-still-copied src/http/hpack.c testH2conn \
   'H2HeaderLimits.AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits' \
   '    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
-      count++;' \
+      cookies += cookie ? 1u : 0u;' \
   '    if (d->excess == GHTTP_HPACK_EXCESS_NONE || out) {
-      count++;'
+      cookies += cookie ? 1u : 0u;'
 
 plant hpack-insertion-skipped-while-dropping src/http/hpack.c testH2conn \
   'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
@@ -416,6 +416,13 @@ plant h2-oversize-block-above-goaway-not-counted src/http/h2conn.c testH2conn \
   'H2HeaderLimits.AnOversizeBlockAboveTheGoawayIsRefusedAndStillCounted' \
   '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, over);' \
   '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);'
+
+# Cookie crumbs (RFC 9113 section 8.2.3) have their own count, so that a jar of
+# cookies is served and is still bounded.
+plant hpack-cookie-crumbs-uncounted src/http/hpack.c testH2conn \
+  'H2HeaderLimits.CookieCrumbsAreCountedApartFromTheOtherFields_Rfc9113Section8_2_3' \
+  '      if (cookie && cookies >= d->limits.max_cookie_fields) {' \
+  '      if (cookie && cookies >= d->limits.max_cookie_fields && 0) {'
 
 # WebSocket (story 3c). The four the spec names, and the rest of the checks that
 # a frame codec is judged by: each is one condition removed or one constant
@@ -793,14 +800,15 @@ plant h2-refused-connect-stays-a-tunnel src/http/h2conn.c testH2connect \
 plant h2-protocol-bytes-zero-accepted src/http/h2conn.c testH2connect \
   'H2ConnectLimits.TheNewLimitsAreValidatedLikeTheirNeighbours' \
   '      || (dst->enable_connect_protocol != 0 && dst->enable_connect_protocol != 1)
-      || dst->max_protocol_bytes == 0) {' \
-  '      || (dst->enable_connect_protocol != 0 && dst->enable_connect_protocol != 1)) {'
+      || dst->max_protocol_bytes == 0 || dst->max_cookie_fields == 0) {' \
+  '      || (dst->enable_connect_protocol != 0 && dst->enable_connect_protocol != 1)
+      || dst->max_cookie_fields == 0) {'
 
 plant h2-connect-flag-not-0-or-1-accepted src/http/h2conn.c testH2connect \
   'H2ConnectLimits.TheNewLimitsAreValidatedLikeTheirNeighbours' \
   '      || (dst->enable_connect_protocol != 0 && dst->enable_connect_protocol != 1)
-      || dst->max_protocol_bytes == 0) {' \
-  '      || dst->max_protocol_bytes == 0) {'
+      || dst->max_protocol_bytes == 0 || dst->max_cookie_fields == 0) {' \
+  '      || dst->max_protocol_bytes == 0 || dst->max_cookie_fields == 0) {'
 
 plant h2-request-line-keeps-the-protocol src/http/message.c testH2connect \
   'H2ConnectRequest.TheProtocolOfOneRequestIsNotTheNextOnesOnTheSameConnection' \

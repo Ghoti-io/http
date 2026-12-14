@@ -47,7 +47,10 @@ header list or the number of fields it does not (below).
   9113 section 6.5.2), the number of fields, and one name or value. The list
   limit is applied as fields are decoded, so an indexed bomb (a few octets that
   each name a large entry) holds no more than the limit allows.
-- **Over the list or the field count** the block is still decoded to its end,
+- **Cookie fields** (`cookie`, one per cookie pair as RFC 9113 section 8.2.3
+  allows) do not count toward `max_header_count`; they have
+  `max_cookie_fields` (256), and their octets count in the list.
+- **Over the list, the field count or the cookie count** the block is still decoded to its end,
   with every insertion, eviction and size update applied and every error still
   found, so the table stays the peer's (RFC 9113 sections 4.3 and 10.5.1).
   Nothing from the field that passed the bound onward is put out. The result

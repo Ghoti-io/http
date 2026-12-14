@@ -167,6 +167,7 @@ void ghttp_hpack_limits_default(GHTTP_HpackLimits * limits) {
   limits->max_header_list_bytes = GHTTP_HPACK_DEFAULT_MAX_HEADER_LIST_BYTES;
   limits->max_field_bytes = GHTTP_HPACK_DEFAULT_MAX_FIELD_BYTES;
   limits->max_header_count = GHTTP_HPACK_DEFAULT_MAX_HEADER_COUNT;
+  limits->max_cookie_fields = GHTTP_HPACK_DEFAULT_MAX_COOKIE_FIELDS;
 }
 
 static void limits_copy(GHTTP_HpackLimits * dst, const GHTTP_HpackLimits * src) {
@@ -371,7 +372,8 @@ static GHTTP_Result read_string(GHTTP_HpackDecoder * d, const uint8_t ** pp,
 
 static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
     const uint8_t * end, GHTTP_Headers * out) {
-  size_t count = 0;
+  size_t count = 0;    // fields other than `cookie`
+  size_t cookies = 0;  // `cookie` fields, one per crumb (RFC 9113 8.2.3)
   size_t list_bytes = 0;
   bool seen_update = false;
   bool seen_field = false;
@@ -453,8 +455,11 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
     // the insertions after that point are part of the state the peer's
     // encoder has (RFC 9113 sections 4.3 and 10.5.1). Only the output stops.
     size_t cost = nlen + vlen + ENTRY_OVERHEAD;
+    bool cookie = nlen == 6 && memcmp(name, "cookie", 6) == 0;
     if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
-      if (count >= d->limits.max_header_count) {
+      if (cookie && cookies >= d->limits.max_cookie_fields) {
+        d->excess = GHTTP_HPACK_EXCESS_COOKIE_COUNT;
+      } else if (!cookie && count >= d->limits.max_header_count) {
         d->excess = GHTTP_HPACK_EXCESS_FIELD_COUNT;
       } else if (cost > d->limits.max_header_list_bytes
           || list_bytes > d->limits.max_header_list_bytes - cost) {
@@ -462,7 +467,8 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
       }
     }
     if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
-      count++;
+      cookies += cookie ? 1u : 0u;
+      count += cookie ? 0u : 1u;
       list_bytes += cost;
       r = ghttp_headers_add_raw(out, name, nlen, value, vlen);
       if (r != GHTTP_OK) {

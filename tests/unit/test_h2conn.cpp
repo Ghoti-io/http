@@ -1939,6 +1939,7 @@ TEST(H2Limits, AnUnusableSetOfLimitsIsRefusedByCreate) {
     {"max_header_list_bytes", [](GHTTP_H2Limits * x) { x->max_header_list_bytes = 0; }},
     {"max_field_bytes", [](GHTTP_H2Limits * x) { x->max_field_bytes = 0; }},
     {"max_header_count", [](GHTTP_H2Limits * x) { x->max_header_count = 0; }},
+    {"max_cookie_fields", [](GHTTP_H2Limits * x) { x->max_cookie_fields = 0; }},
     {"max_header_block_bytes", [](GHTTP_H2Limits * x) { x->max_header_block_bytes = 0; }},
     {"max_body_bytes", [](GHTTP_H2Limits * x) { x->max_body_bytes = 0; }},
     {"max_streams", [](GHTTP_H2Limits * x) { x->max_streams = 0; }},
@@ -2907,6 +2908,48 @@ TEST(H2HeaderLimits, TheListSizeAndTheFieldCountAreRefusedOnePastTheirBound) {
     EXPECT_EQ(o.request(3, request_list("GET", "/", {{"x", "yy"}})),
         (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
   }
+}
+
+TEST(H2HeaderLimits, CookieCrumbsAreCountedApartFromTheOtherFields_Rfc9113Section8_2_3) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_count = 5;  // four pseudo-header fields and one more
+  l.max_cookie_fields = 3;
+  auto with = [](int crumbs, const HList & more = {{"x", "y"}}) {
+    HList extra = more;
+    for (int i = 0; i < crumbs; i++) extra.push_back({"cookie", "c" + std::to_string(i) + "=v"});
+    return request_list("GET", "/", extra);
+  };
+  OpenServer o(l);
+  EXPECT_EQ(o.request(1, with(3)),
+      (Events{"HEADERS 1 end GET / [host: example.com] [x: y] [cookie: c0=v; c1=v; c2=v]"
+              " scheme=https authority=example.com"}));
+  EXPECT_EQ(o.request(3, with(4)), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(5, with(0, {{"x", "y"}, {"z", "w"}})),
+      (Events{"STREAM_ERROR 5 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+}
+
+TEST(H2HeaderLimits, AJarOfOneHundredAndFiftyCookiesIsServedByDefault) {
+  GHTTP_H2Limits l = limits();
+  EXPECT_EQ(l.max_cookie_fields, static_cast<size_t>(GHTTP_H2_DEFAULT_MAX_COOKIE_FIELDS));
+  OpenServer o(l);
+  HList extra;
+  for (int i = 0; i < 150; i++) extra.push_back({"cookie", "name" + std::to_string(i) + "=value"});
+  auto e = o.request(1, request_list("GET", "/", extra));
+  ASSERT_EQ(e.size(), 1u);
+  EXPECT_TRUE(has_prefix(e[0], "HEADERS 1 end GET / [host: example.com] [cookie: name0=value; name1=value;")) << e[0];
+}
+
+TEST(H2HeaderLimits, TheOctetsOfCookieCrumbsCountInTheList) {
+  // 177 for the pseudo-header fields, 41 for each crumb.
+  GHTTP_H2Limits l = limits();
+  l.max_header_list_bytes = 259;
+  OpenServer o(l);
+  const HList two = request_list("GET", "/", {{"cookie", "a=1"}, {"cookie", "b=2"}});
+  const HList three = request_list("GET", "/",
+      {{"cookie", "a=1"}, {"cookie", "b=2"}, {"cookie", "c=3"}});
+  EXPECT_TRUE(has_prefix(o.request(1, two).at(0), "HEADERS 1")) << "exactly the bound";
+  EXPECT_EQ(o.request(3, three), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
 }
 
 TEST(H2HeaderLimits, AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits) {
