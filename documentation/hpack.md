@@ -14,7 +14,9 @@ names in `tests/unit/test_hpack.cpp` are sentences.
 
 Any decoding failure is `GHTTP_ERR_CORRUPT` (RFC 9113 calls it a connection
 error of type COMPRESSION_ERROR) and the decoder stays failed, because the two
-tables can no longer be known to agree. A limit is `GHTTP_ERR_LIMIT`.
+tables can no longer be known to agree. A limit is `GHTTP_ERR_LIMIT`: for a
+name or value over `max_field_bytes` the decoder stays failed too; for the
+header list or the number of fields it does not (below).
 
 ## Decoder: enforced
 
@@ -44,7 +46,14 @@ tables can no longer be known to agree. A limit is `GHTTP_ERR_LIMIT`.
 - **Limits:** the header list (the sum of name + value + 32, the measure of RFC
   9113 section 6.5.2), the number of fields, and one name or value. The list
   limit is applied as fields are decoded, so an indexed bomb (a few octets that
-  each name a large entry) stops at the limit.
+  each name a large entry) holds no more than the limit allows.
+- **Over the list or the field count** the block is still decoded to its end,
+  with every insertion, eviction and size update applied and every error still
+  found, so the table stays the peer's (RFC 9113 sections 4.3 and 10.5.1).
+  Nothing from the field that passed the bound onward is put out. The result
+  is `GHTTP_ERR_LIMIT`, `ghttp_hpack_decoder_excess()` says which bound, and
+  the decoder goes on. The work for such a block is bounded by its octets and
+  the table size, not by the list it would expand to.
 
 ## Encoder: what it promises
 

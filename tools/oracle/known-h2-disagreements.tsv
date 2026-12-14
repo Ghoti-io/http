@@ -18,7 +18,8 @@ rfc9113-3.4:preface-*|rfc9113-3.4:http1-request	*	conn:PROTOCOL_ERROR/conn:CLOSE
 rfc9113-3.4:no-settings-after-preface-*|rfc9113-3.4:settings-ack-as-first-frame|rfc9113-3.4:settings-after-garbage-frame-type	h2|gox2	conn:PROTOCOL_ERROR/ok*	ref-lenient	section 3.4: the first frame after the preface MUST be SETTINGS (not an ACK, not another type); the reference does not insist
 
 # ---- limits: this library's defaults against each reference's own ---------------------------
-rfc9113-8.2:many-fields-*|rfc9113-6.10:continuation-many-frames|rfc9113-6.10:continuation-flood-40|rfc9113-8.2.1:value-long-*	*	conn:ENHANCE_YOUR_CALM/*	ref-limit	a limit of this library's default GHTTP_H2Limits (100 fields counting the pseudo-header fields, 16 CONTINUATION frames, 16 KiB a field, 64 KiB of header list) ends the connection with ENHANCE_YOUR_CALM; the reference has another limit, or none, and the codes differ
+rfc9113-8.2:many-fields-*	*	ok/ok+msgs:count+resets	ref-limit	max_header_count (100 fields, the pseudo-header fields counted): the request is a stream error ENHANCE_YOUR_CALM and the connection goes on (RFC 9113 section 10.5.1); the reference has another limit and accepts it
+rfc9113-6.10:continuation-many-frames|rfc9113-6.10:continuation-flood-40|rfc9113-8.2.1:value-long-*	*	conn:ENHANCE_YOUR_CALM/*	ref-limit	a limit of this library's default GHTTP_H2Limits (16 CONTINUATION frames, 16 KiB a field) ends the connection with ENHANCE_YOUR_CALM; the reference has another limit, or none, and the codes differ
 rfc9113-5.1.2:concurrent-streams-101	h2	ok/conn:PROTOCOL_ERROR*	ref-strict	section 5.1.2: a stream beyond the advertised limit MUST be a stream error (PROTOCOL_ERROR or REFUSED_STREAM); h2 ends the connection, this library refuses the stream (REFUSED_STREAM)
 
 # ---- RFC 9113 4: frames ----------------------------------------------------------------------

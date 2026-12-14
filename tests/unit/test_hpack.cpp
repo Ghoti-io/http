@@ -502,7 +502,11 @@ TEST(HpackLimits, TheFieldCountIsCapped) {
   Dec d(4096, &lim);
   List l;
   EXPECT_EQ(d.decode(unhex("82868482"), &l), GHTTP_ERR_LIMIT);
-  EXPECT_LE(l.size(), 3u) << "stopped at the bound";
+  EXPECT_EQ(l.size(), 3u) << "nothing past the bound is put out";
+  EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_FIELD_COUNT);
+  EXPECT_FALSE(ghttp_hpack_decoder_failed(d.d));
+  EXPECT_EQ(d.decode(unhex("828684")), GHTTP_OK) << "the decoder is still usable";
+  EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_NONE);
 }
 
 TEST(HpackLimits, TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2) {
@@ -514,6 +518,8 @@ TEST(HpackLimits, TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2) {
   EXPECT_EQ(ok.decode(unhex("8282")), GHTTP_OK);
   Dec d(4096, &lim);
   EXPECT_EQ(d.decode(unhex("828282")), GHTTP_ERR_LIMIT);
+  EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_LIST_BYTES);
+  EXPECT_FALSE(ghttp_hpack_decoder_failed(d.d));
 }
 
 TEST(HpackLimits, AnIndexedBombStopsAtTheListLimitAndNotAtItsExpansion) {
@@ -533,6 +539,74 @@ TEST(HpackLimits, AnIndexedBombStopsAtTheListLimitAndNotAtItsExpansion) {
   size_t bytes = 0;
   for (auto & p : l) bytes += p.first.size() + p.second.size() + 32;
   EXPECT_LE(bytes, lim.max_header_list_bytes + 1);
+  EXPECT_FALSE(ghttp_hpack_decoder_failed(d.d));
+}
+
+std::vector<std::pair<std::string, std::string>> table_of(const GHTTP_HpackDecoder * d) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (size_t i = 0; i < ghttp_hpack_decoder_table_count(d); i++) {
+    GHTTP_Field f;
+    EXPECT_EQ(ghttp_hpack_decoder_table_entry(d, i, &f), GHTTP_OK);
+    out.emplace_back(std::string(f.name, f.name_len), std::string(f.value, f.value_len));
+  }
+  return out;
+}
+
+TEST(HpackLimits, AnOversizeBlockIsDecodedToItsEndSoTheTableStaysThePeers_Rfc9113Section10_5_1) {
+  // The peer's encoder inserted every one of these; a decoder that stopped at
+  // the bound, or skipped the insertions of what it dropped, would have a
+  // different table from then on.
+  Enc e;
+  std::string block;
+  for (int i = 0; i < 8; i++) {
+    block += e.field("x-" + std::to_string(i), "value " + std::to_string(i));
+  }
+  block += e.field("x-0", "a second value of the first name");  // evictions and reuse alike
+  GHTTP_HpackLimits lim;
+  ghttp_hpack_limits_default(&lim);
+  lim.max_header_count = 2;
+  lim.max_table_size = 200;  // smaller than what the block inserts: it evicts
+  Enc e2(200);
+  std::string small;
+  for (int i = 0; i < 8; i++) {
+    small += e2.field("x-" + std::to_string(i), "value " + std::to_string(i));
+  }
+  for (const std::string * b : {&block, &small}) {
+    const size_t size = b == &block ? 4096 : 200;
+    Dec whole(size);
+    Dec cut(size, &lim);
+    List full, part;
+    ASSERT_EQ(whole.decode(*b, &full), GHTTP_OK);
+    ASSERT_EQ(cut.decode(*b, &part), GHTTP_ERR_LIMIT);
+    EXPECT_EQ(part, List(full.begin(), full.begin() + 2));
+    EXPECT_EQ(table_of(cut.d), table_of(whole.d)) << "table size " << size;
+    EXPECT_EQ(ghttp_hpack_decoder_table_size(cut.d), ghttp_hpack_decoder_table_size(whole.d));
+  }
+}
+
+TEST(HpackLimits, ABlockThatFailsAfterPassingABoundFailsTheDecoder) {
+  GHTTP_HpackLimits lim;
+  ghttp_hpack_limits_default(&lim);
+  lim.max_header_count = 1;
+  lim.max_field_bytes = 16;
+  {
+    Dec d(4096, &lim);
+    // Two fields (over the count), then index 0.
+    EXPECT_EQ(d.decode(unhex("828680")), GHTTP_ERR_CORRUPT);
+    EXPECT_TRUE(ghttp_hpack_decoder_failed(d.d));
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_NONE);
+  }
+  {
+    Dec d(4096, &lim);
+    // Two fields, then a value over the field cap.
+    std::string b = unhex("8286" "400161" "11") + std::string(17, 'x');
+    EXPECT_EQ(d.decode(b), GHTTP_ERR_LIMIT);
+    EXPECT_TRUE(ghttp_hpack_decoder_failed(d.d));
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_NONE);
+    EXPECT_EQ(d.decode(unhex("82")), GHTTP_ERR_LIMIT) << "for good";
+    EXPECT_EQ(ghttp_hpack_decoder_excess(d.d), GHTTP_HPACK_EXCESS_NONE);
+  }
+  EXPECT_EQ(ghttp_hpack_decoder_excess(nullptr), GHTTP_HPACK_EXCESS_NONE);
 }
 
 TEST(HpackLimits, ASingleFieldIsCappedPlainAndHuffmanCoded) {

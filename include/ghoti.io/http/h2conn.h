@@ -74,6 +74,13 @@
  * carries on; the RST_STREAM has been queued. A reset by the peer is
  * GHTTP_H2_EVENT_STREAM_RESET.
  *
+ * A header section over GHTTP_H2Limits::max_header_list_bytes or
+ * max_header_count (a request, a response or a trailer section) is a stream
+ * error ENHANCE_YOUR_CALM, counted with the resets: the block is decoded to
+ * its end, so the compression state is kept (RFC 9113 section 10.5.1). A
+ * field over max_field_bytes, a block over max_header_block_bytes or
+ * max_continuation_frames ends the connection.
+ *
  * ### Flow control
  *
  * The codec tracks every window. The send functions refuse to write past one
@@ -171,7 +178,10 @@ typedef struct GHTTP_H2Limits {
   // Advertised in SETTINGS.
   /** SETTINGS_MAX_FRAME_SIZE: the largest frame payload accepted, 16384 to 2^24 - 1. */
   size_t max_frame_size;
-  /** SETTINGS_MAX_HEADER_LIST_SIZE, and the cap on a decoded header list (name + value + 32 per field). */
+  /**
+   * SETTINGS_MAX_HEADER_LIST_SIZE, and the cap on a decoded header list (name
+   * + value + 32 per field). A section over it is a stream error.
+   */
   size_t max_header_list_bytes;
   /** SETTINGS_HEADER_TABLE_SIZE: the decoder's dynamic table cap. */
   size_t max_table_size;
@@ -189,7 +199,7 @@ typedef struct GHTTP_H2Limits {
   size_t max_header_block_bytes;
   /** CONTINUATION frames in one header block. */
   uint32_t max_continuation_frames;
-  /** Fields in one header block. */
+  /** Fields in one header block. A block with more is a stream error. */
   size_t max_header_count;
   /** One decoded field name or value. */
   size_t max_field_bytes;
@@ -225,7 +235,8 @@ typedef struct GHTTP_H2Limits {
    * RST_STREAM frames: the rapid-reset limit (CVE-2023-44487). Counted are the
    * frames the peer sends and the ones this endpoint sends because of what
    * the peer sent (a malformed request, a refused stream, a flow-control
-   * violation); a reset the application asks for is not counted, nor is the
+   * violation), and every header block over max_header_list_bytes or
+   * max_header_count, whatever became of its stream; a reset the application asks for is not counted, nor is the
    * REFUSED_STREAM answering a stream above the last id of a GOAWAY this
    * endpoint sent (RFC 9113 section 6.8 lets those be discarded; the output
    * limit still bounds them).

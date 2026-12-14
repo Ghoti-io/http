@@ -457,6 +457,14 @@ static GHTTP_Result close_if_done(GHTTP_H2Conn * c, Stream * s) {
   return GHTTP_OK;
 }
 
+/** One more thing the peer provoked, against the rapid-reset budget. */
+static GHTTP_Result count_provoked(GHTTP_H2Conn * c) {
+  if (++c->n_rst > c->limits.max_rst_per_interval) {
+    return calm(c, "too many RST_STREAM frames");
+  }
+  return GHTTP_OK;
+}
+
 /** RST_STREAM, forget the stream, and report it; @p counted says whether the
  *  reset counts toward the rapid-reset budget. */
 static GHTTP_Result reset_and_report(GHTTP_H2Conn * c, uint32_t id,
@@ -472,8 +480,11 @@ static GHTTP_Result reset_and_report(GHTTP_H2Conn * c, uint32_t id,
   c->ev.stream_id = id;
   c->ev.error_code = code;
   // A reset provoked by the peer counts like one it sent (rapid reset).
-  if (counted && ++c->n_rst > c->limits.max_rst_per_interval) {
-    return calm(c, "too many RST_STREAM frames");
+  if (counted) {
+    r = count_provoked(c);
+    if (r != GHTTP_OK) {
+      return r;
+    }
   }
   // Uncounted or not, the replies are bounded by what the peer drains.
   return check_output(c);
@@ -930,12 +941,20 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
   GHTTP_Result r = ghttp_hpack_decode(
       c->dec, ghttp_buffer_data(c->hb), ghttp_buffer_size(c->hb), c->list);
   ghttp_buffer_clear(c->hb);
+  // Over the header list or the field count, the block was decoded whole and
+  // the table is in step: the stream is lost, not the connection (RFC 9113
+  // section 10.5.1).
+  bool over = r == GHTTP_ERR_LIMIT
+      && ghttp_hpack_decoder_excess(c->dec) != GHTTP_HPACK_EXCESS_NONE;
+  if (over) {
+    r = GHTTP_OK;
+  }
   if (r == GHTTP_ERR_CORRUPT) {
     return conn_fail(c, GHTTP_H2_COMPRESSION_ERROR,
         "header block could not be decoded", GHTTP_ERR_CORRUPT);
   }
   if (r == GHTTP_ERR_LIMIT) {
-    return calm(c, "decoded header list too large");
+    return calm(c, "header field too large");
   }
   if (r != GHTTP_OK) {
     return r == GHTTP_ERR_OOM ? oom(c)
@@ -943,7 +962,9 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
   }
 
   if (c->hb_kind == KIND_DISCARD) {
-    return GHTTP_OK;
+    // There is no stream to reset; an oversize block still counts, or a stream
+    // already closed would be a way to send them without bound.
+    return over ? count_provoked(c) : GHTTP_OK;
   }
 
   if (c->hb_kind == KIND_NEW) {
@@ -954,13 +975,17 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
       // client knows to retry it elsewhere, but the client did not provoke it
       // by resetting anything, so it does not count toward the rapid-reset
       // budget. A client still opening streams it was told would be refused
-      // is bounded by the output limit, not ended for it.
+      // is bounded by the output limit, not ended for it. An oversize block
+      // is counted here as everywhere.
       return reset_and_report(
-          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);
+          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, over);
     }
     if (count_peer_streams(c) >= c->limits.max_concurrent_streams
         || c->nstreams >= c->limits.max_streams) {
       return stream_error(c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST);
+    }
+    if (over) {
+      return stream_error(c, id, GHTTP_H2_ENHANCE_YOUR_CALM, HOW_SENT_RST);
     }
     GHTTP_H2MsgInfo info;
     // A :protocol is allowed when this server has said so in its SETTINGS
@@ -1008,6 +1033,9 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
   }
   if (s->remote_ended) {
     return stream_error(c, id, GHTTP_H2_STREAM_CLOSED, HOW_SENT_RST);
+  }
+  if (over) {
+    return stream_error(c, id, GHTTP_H2_ENHANCE_YOUR_CALM, HOW_SENT_RST);
   }
   if (c->role == GHTTP_H2_SERVER || s->got_headers) {
     return read_trailers_for(c, s);
@@ -1363,11 +1391,10 @@ static GHTTP_Result process_frame(GHTTP_H2Conn * c) {
       return on_headers(c, &f);
     case GHTTP_H2_PRIORITY:
       return h2_handle_priority(c, &f);
-    case GHTTP_H2_RST_STREAM:
-      if (++c->n_rst > c->limits.max_rst_per_interval) {
-        return calm(c, "too many RST_STREAM frames");
-      }
-      return on_rst(c, &f);
+    case GHTTP_H2_RST_STREAM: {
+      GHTTP_Result counted = count_provoked(c);
+      return counted != GHTTP_OK ? counted : on_rst(c, &f);
+    }
     case GHTTP_H2_SETTINGS:
       return on_settings(c, &f);
     case GHTTP_H2_PUSH_PROMISE:

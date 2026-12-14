@@ -201,3 +201,24 @@ reads it; the unread body then holds only its own stream's window.
   So a harness's invariants run under the compiler that decides, every
   commit, and an input a fuzzer once found stays a test. The instrumented
   libFuzzer build (`make fuzz`, clang) stays the tool for campaigns.
+
+## A header section that is too large (HTTP/2)
+
+**Need.** A server advertises SETTINGS_MAX_HEADER_LIST_SIZE, which is only
+advisory (RFC 9113 section 10.5.1): an honest client may exceed it, with one
+request, on a connection that carries many others. Ending the connection for it
+loses them all.
+
+**Provided.** The decoder goes on to the end of the block and keeps its table
+exact, and the connection reports a stream error ENHANCE_YOUR_CALM.
+
+**Decisions.**
+
+- *The field count is treated as the list size is.* Both measure what the
+  application would have been handed; neither affects the compression state.
+- *What ends the connection is what would have to be buffered or decoded
+  without bound:* one field, the encoded block and the number of frames it is
+  in.
+- *The peer pays for each one.* Decoding to the end of a block costs more than
+  stopping, so every oversize block counts toward the per-interval reset
+  budget, including one on a stream that is already closed.

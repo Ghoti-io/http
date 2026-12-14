@@ -29,9 +29,13 @@
  *
  * The decoder takes a whole header block (HTTP/2 joins HEADERS and
  * CONTINUATION fragments before decoding, and the compression state is shared
- * by every stream, so a block half-decoded is state nobody can recover). Any
- * error leaves the decoder failed for good: it returns the same error to every
- * later call, which is what RFC 9113 section 4.3 asks of a connection.
+ * by every stream, so a block half-decoded is state nobody can recover). A
+ * block that cannot be decoded, or a name or value over its cap, leaves the
+ * decoder failed for good: it returns the same error to every later call,
+ * which is what RFC 9113 section 4.3 asks of a connection. A header list that
+ * is too large, or has too many fields, is different: the block is decoded to
+ * its end and the decoder stays usable, so that only the message is lost (RFC
+ * 9113 section 10.5.1). ghttp_hpack_decoder_excess() tells the two apart.
  *
  * Decoded fields are appended to a GHTTP_Headers with names and values exactly
  * as they were coded: HPACK conveys any octets, and the field-validity rules of
@@ -86,6 +90,17 @@ typedef struct GHTTP_HpackLimits {
 #define GHTTP_HPACK_DEFAULT_MAX_HEADER_LIST_BYTES 65536u
 #define GHTTP_HPACK_DEFAULT_MAX_FIELD_BYTES 16384u
 #define GHTTP_HPACK_DEFAULT_MAX_HEADER_COUNT 100u
+
+/**
+ * Which bound the last decoded block went over, when the decoder went on to
+ * the end of the block and stayed usable. The first bound passed is the one
+ * reported.
+ */
+typedef enum GHTTP_HpackExcess {
+  GHTTP_HPACK_EXCESS_NONE = 0,    ///< None, or the decoder failed.
+  GHTTP_HPACK_EXCESS_LIST_BYTES,  ///< GHTTP_HpackLimits::max_header_list_bytes.
+  GHTTP_HPACK_EXCESS_FIELD_COUNT  ///< GHTTP_HpackLimits::max_header_count.
+} GHTTP_HpackExcess;
 
 /** Fill @p limits with the defaults. */
 GHTTP_API void ghttp_hpack_limits_default(GHTTP_HpackLimits * limits);
@@ -163,12 +178,27 @@ GHTTP_API GHTTP_Result ghttp_hpack_decoder_set_max_table_size(
  * @return GHTTP_OK; GHTTP_ERR_CORRUPT for a COMPRESSION_ERROR (a bad index, an
  *   overlong or truncated integer or string, bad Huffman padding or the EOS
  *   symbol, a table size update that is misplaced or above the cap);
- *   GHTTP_ERR_LIMIT when a limit would be exceeded; GHTTP_ERR_OOM. On any
- *   error the decoder is failed for good and @p out holds an unspecified
- *   prefix of the list.
+ *   GHTTP_ERR_LIMIT when a limit would be exceeded; GHTTP_ERR_OOM.
+ *
+ *   GHTTP_ERR_LIMIT is two cases, told apart by ghttp_hpack_decoder_excess().
+ *   For the header list (RFC 9113 section 6.5.2) or the number of fields, the
+ *   whole block has been decoded and every insertion and eviction in it
+ *   applied, so the table agrees with the peer's and the decoder is usable:
+ *   @p out holds the fields before the one that passed the bound, and nothing
+ *   after it, so the message must not be acted on. For a name or value over
+ *   max_field_bytes, as for every other error, the decoder is failed for good
+ *   and @p out holds an unspecified prefix of the list.
  */
 GHTTP_API GHTTP_Result ghttp_hpack_decode(GHTTP_HpackDecoder * decoder,
     const void * block, size_t len, GHTTP_Headers * out);
+
+/**
+ * The bound the last ghttp_hpack_decode() went over, if that call returned
+ * GHTTP_ERR_LIMIT and left the decoder usable; GHTTP_HPACK_EXCESS_NONE after
+ * any other outcome, and for a NULL decoder.
+ */
+GHTTP_API GHTTP_HpackExcess ghttp_hpack_decoder_excess(
+    const GHTTP_HpackDecoder * decoder);
 
 /** The dynamic table's size now, in the units of RFC 7541 section 4.1. */
 GHTTP_API size_t ghttp_hpack_decoder_table_size(const GHTTP_HpackDecoder * decoder);
@@ -187,7 +217,7 @@ GHTTP_API size_t ghttp_hpack_decoder_table_count(
 GHTTP_API GHTTP_Result ghttp_hpack_decoder_table_entry(
     const GHTTP_HpackDecoder * decoder, size_t index, GHTTP_Field * out);
 
-/** Whether an earlier decode failed. */
+/** Whether an earlier decode failed for good. */
 GHTTP_API int ghttp_hpack_decoder_failed(const GHTTP_HpackDecoder * decoder);
 
 // ---------------------------------------------------------------------------

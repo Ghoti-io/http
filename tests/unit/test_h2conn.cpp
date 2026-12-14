@@ -57,6 +57,63 @@ using Events = std::vector<std::string>;
 
 bool has_prefix(const std::string & s, const std::string & p) { return s.rfind(p, 0) == 0; }
 
+/** An allocator that records the most octets it ever had out at once. */
+class PeakAllocator {
+public:
+  PeakAllocator() {
+    a_.ctx = this;
+    a_.malloc_fn = [](void * c, size_t n) { return self(c)->grab(nullptr, n); };
+    a_.calloc_fn = [](void * c, size_t n, size_t m) {
+      void * p = self(c)->grab(nullptr, n * m);
+      if (p) std::memset(p, 0, n * m);
+      return p;
+    };
+    a_.realloc_fn = [](void * c, void * p, size_t n) { return self(c)->grab(p, n); };
+    a_.free_fn = [](void * c, void * p) {
+      if (p) {
+        self(c)->live_ -= size_of(p);
+        std::free(static_cast<char *>(p) - HEAD);
+      }
+    };
+  }
+  const GHTTP_Allocator * get() const { return &a_; }
+  size_t live() const { return live_; }
+  size_t peak() const { return peak_; }
+  void restart_peak() { peak_ = live_; }
+
+private:
+  static const size_t HEAD = alignof(std::max_align_t);
+  static PeakAllocator * self(void * c) { return static_cast<PeakAllocator *>(c); }
+  static size_t size_of(void * p) {
+    size_t n;
+    std::memcpy(&n, static_cast<char *>(p) - HEAD, sizeof(n));
+    return n;
+  }
+  void * grab(void * old, size_t n) {
+    size_t had = old ? size_of(old) : 0;
+    void * base = std::realloc(old ? static_cast<char *>(old) - HEAD : nullptr, HEAD + n);
+    if (!base) return nullptr;
+    std::memcpy(base, &n, sizeof(n));
+    live_ = live_ - had + n;
+    if (live_ > peak_) peak_ = live_;
+    return static_cast<char *>(base) + HEAD;
+  }
+  GHTTP_Allocator a_{};
+  size_t live_ = 0;
+  size_t peak_ = 0;
+};
+
+/** A header block as HEADERS and as many CONTINUATIONs as it needs. */
+std::string in_frames(uint32_t stream, const std::string & block, uint8_t flags = END_STREAM) {
+  const size_t most = 16384;
+  std::string out = headers(stream, block.substr(0, most),
+      static_cast<uint8_t>(flags | (block.size() <= most ? END_HEADERS : 0)));
+  for (size_t at = most; at < block.size(); at += most) {
+    out += continuation(stream, block.substr(at, most), at + most >= block.size());
+  }
+  return out;
+}
+
 /** The first GOAWAY the connection wrote: its error code. */
 int goaway_code(const std::vector<OutFrame> & fs) {
   for (auto & f : fs) {
@@ -354,17 +411,6 @@ TEST(H2HeaderBlock, ABadBlockIsACompressionErrorOfTheConnection_Section4_3) {
   EXPECT_EQ(o.feed(headers(1, std::string("\x80", 1), END_HEADERS | END_STREAM)),
       (Events{"ERROR CORRUPT COMPRESSION_ERROR"}));
   EXPECT_EQ(goaway_code(o.wrote()), static_cast<int>(GHTTP_H2_COMPRESSION_ERROR));
-}
-
-TEST(H2HeaderBlock, AHpackBombEndsTheConnectionAtTheListLimit) {
-  GHTTP_H2Limits l = limits();
-  l.max_table_size = 4096;
-  OpenServer o(l);
-  // One 4000-octet entry in the table, then 4000 one-octet references to it.
-  std::string value(4000, 'x');
-  std::string block = std::string("\x40\x01n\x7f\xa1\x1e", 6) + value + std::string(4000, '\xbe');
-  auto e = o.feed(headers(1, block, END_HEADERS | END_STREAM));
-  EXPECT_EQ(e, (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
 }
 
 TEST(H2HeaderBlock, ARefusedStreamsBlockStillUpdatesTheCompressionState_Section4_3_1) {
@@ -2817,6 +2863,155 @@ TEST(H2SplitCredit, AResetStreamReturnsOnlyTheConnectionCreditStillHeld) {
   o.wrote();
   EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 65535)
       << "30000 held and 10000 already back: never 50000 (the window would pass its size)";
+}
+
+// ---- Header sections over the advertised limits: RFC 9113 section 10.5.1 -----
+
+TEST(H2HeaderLimits, AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_list_bytes = 300;
+  OpenServer o(l);
+  // x-big passes the bound; x-after is inserted by the peer's encoder after
+  // that point, and the second request names it by index alone.
+  HList big = request_list("GET", "/",
+      {{"x-big", std::string(200, 'a')}, {"x-after", "inserted while dropping"}});
+  EXPECT_EQ(o.request(1, big), (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
+  auto w = o.wrote();
+  EXPECT_EQ(rst_code(w, 1), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+  EXPECT_EQ(goaway_code(w), -1);
+  std::string next = o.blk(request_list("GET", "/", {{"x-after", "inserted while dropping"}}));
+  ASSERT_LE(next.size(), 8u) << "every field is an index, or this proves nothing";
+  EXPECT_EQ(o.feed(headers(3, next, END_HEADERS | END_STREAM)),
+      (Events{"HEADERS 3 end GET / [host: example.com] [x-after: inserted while dropping]"
+              " scheme=https authority=example.com"}));
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+}
+
+TEST(H2HeaderLimits, TheListSizeAndTheFieldCountAreRefusedOnePastTheirBound) {
+  // The four pseudo-header fields of request_list() cost 177 octets; x: y, 34.
+  const HList one = request_list("GET", "/", {{"x", "y"}});
+  const HList two = request_list("GET", "/", {{"x", "y"}, {"z", "w"}});
+  {
+    GHTTP_H2Limits l = limits();
+    l.max_header_count = 5;
+    OpenServer o(l);
+    EXPECT_TRUE(has_prefix(o.request(1, one).at(0), "HEADERS 1"));
+    EXPECT_EQ(o.request(3, two), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+    EXPECT_TRUE(has_prefix(o.request(5, one).at(0), "HEADERS 5"));
+  }
+  {
+    GHTTP_H2Limits l = limits();
+    l.max_header_list_bytes = 211;
+    OpenServer o(l);
+    EXPECT_TRUE(has_prefix(o.request(1, one).at(0), "HEADERS 1")) << "exactly the bound";
+    EXPECT_EQ(o.request(3, request_list("GET", "/", {{"x", "yy"}})),
+        (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  }
+}
+
+TEST(H2HeaderLimits, AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits) {
+  // Two blocks near the block cap of 64 KiB, one octet a field: a static entry,
+  // and a 4000-octet entry the block itself inserts (240 MB if it were kept).
+  PeakAllocator a;
+  GHTTP_H2Limits l = limits();
+  Side s(GHTTP_H2_SERVER, &l, a.get());
+  s.feed(client_open() + settings_ack());
+  s.take_events();
+  const std::string small_refs(65000, '\x82');
+  const std::string insert = std::string("\x40\x01n\x7f\xa1\x1e", 6) + std::string(4000, 'x');
+  const std::string bomb = insert + std::string(61000, '\xbe');
+  const std::string first = in_frames(1, small_refs);
+  const std::string second = in_frames(3, bomb);
+  const size_t before = a.live();
+  a.restart_peak();
+  s.feed(first + second);
+  EXPECT_EQ(s.take_events(),
+      (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM", "STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(s.result, GHTTP_OK);
+  // The block being gathered, one frame, the fields under the list cap and the
+  // table: well under half a mebibyte.
+  EXPECT_LE(a.peak() - before, static_cast<size_t>(512) * 1024);
+}
+
+TEST(H2HeaderLimits, OversizeTrailersAreAStreamError) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_list_bytes = 300;
+  OpenServer o(l);
+  o.request(1, request_list("POST"), END_HEADERS);
+  EXPECT_EQ(o.feed(headers(1, o.blk({{"x-sum", std::string(400, 'a')}}), END_HEADERS | END_STREAM)),
+      (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(rst_code(o.wrote(), 1), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+  EXPECT_TRUE(has_prefix(o.request(3).at(0), "HEADERS 3"));
+}
+
+TEST(H2HeaderLimits, AClientResetsTheStreamOfAnOversizeResponseAndKeepsTheConnection) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_count = 3;
+  Side s(GHTTP_H2_CLIENT, &l);
+  GHTTP_Request * q = nullptr;
+  ASSERT_EQ(ghttp_request_create(nullptr, &q), GHTTP_OK);
+  uint32_t first = 0, second = 0;
+  ASSERT_EQ(ghttp_h2_conn_send_request(s.c, q, "https", 1, &first), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_send_request(s.c, q, "https", 1, &second), GHTTP_OK);
+  ghttp_request_destroy(q);
+  s.feed(settings({}));
+  s.take_events();
+  Block blk;
+  s.feed(headers(first, blk(response_list(200, {{"a", "1"}, {"b", "2"}, {"c", "3"}})), END_HEADERS));
+  EXPECT_EQ(s.take_events(), (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
+  s.feed(headers(second, blk(response_list(200, {{"c", "3"}})), END_HEADERS | END_STREAM));
+  EXPECT_EQ(s.take_events(), (Events{"HEADERS 3 end 200 [c: 3]"}));
+  EXPECT_EQ(s.result, GHTTP_OK);
+}
+
+TEST(H2HeaderLimits, OversizeRequestsCountTowardTheResetBudget) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_count = 4;
+  l.max_rst_per_interval = 2;
+  OpenServer o(l);
+  const HList big = request_list("GET", "/", {{"x", "y"}});
+  EXPECT_EQ(o.request(1, big), (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(3, big), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(5, big), (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
+}
+
+TEST(H2HeaderLimits, AnOversizeBlockOnAStreamWeResetIsDecodedDroppedAndCounted) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_list_bytes = 300;
+  l.max_rst_per_interval = 2;
+  OpenServer o(l);
+  o.request(1, request_list("POST"), END_HEADERS);
+  ASSERT_EQ(ghttp_h2_conn_reset_stream(o.s.c, 1, GHTTP_H2_CANCEL), GHTTP_OK);
+  o.wrote();
+  const std::string late = o.blk({{"x-big", std::string(400, 'a')}, {"x-after", "kept"}});
+  EXPECT_EQ(o.feed(headers(1, late, END_HEADERS | END_STREAM)), Events{});
+  EXPECT_TRUE(o.wrote().empty()) << "there is no stream left to reset";
+  EXPECT_TRUE(has_prefix(o.request(3, request_list("GET", "/", {{"x-after", "kept"}})).at(0),
+      "HEADERS 3 end GET / [host: example.com] [x-after: kept]"));
+  const std::string again = o.blk({{"x-big", std::string(400, 'b')}});
+  EXPECT_EQ(o.feed(headers(1, again, END_HEADERS | END_STREAM)), Events{});
+  EXPECT_EQ(o.feed(headers(1, again, END_HEADERS | END_STREAM)),
+      (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
+}
+
+TEST(H2HeaderLimits, AnOversizeBlockAboveTheGoawayIsRefusedAndStillCounted) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_count = 4;
+  l.max_rst_per_interval = 1;
+  OpenServer o(l);
+  ASSERT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0), GHTTP_OK);
+  o.wrote();
+  const HList big = request_list("GET", "/", {{"x", "y"}});
+  EXPECT_EQ(o.request(1, big), (Events{"STREAM_ERROR 1 REFUSED_STREAM"}));
+  EXPECT_EQ(o.request(3, big), (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
+}
+
+TEST(H2HeaderLimits, AFieldOverTheFieldCapStillEndsTheConnection) {
+  GHTTP_H2Limits l = limits();
+  l.max_field_bytes = 16;
+  OpenServer o(l);
+  EXPECT_EQ(o.request(1, request_list("GET", "/", {{"x", std::string(17, 'a')}})),
+      (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
 }
 
 int main(int argc, char ** argv) {

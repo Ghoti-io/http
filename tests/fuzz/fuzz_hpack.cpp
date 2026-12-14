@@ -12,8 +12,10 @@
  * the table is never larger than its maximum, and its size is the sum of its
  * entries; a block that decodes is one a fresh encoder's output for the same
  * list decodes to the same list (so the decoder never accepts a list it
- * cannot reproduce); a refused allocation is OOM or changes nothing; nothing
- * leaks.
+ * cannot reproduce); a block over the list or field-count bound leaves the
+ * decoder usable with the table an unbounded decoder has after the same
+ * blocks, and puts out a prefix of that decoder's list; a refused allocation
+ * is OOM or changes nothing; nothing leaks.
  *
  * Build with: make fuzz-hpack
  * Run:        make fuzz-run-hpack FUZZ_TIME=300
@@ -69,6 +71,15 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
     REQUIRE(out.result == GHTTP_ERR_OOM, "create failed other than by OOM");
     return out;
   }
+  // The same blocks through a decoder with no bound on the list or the count:
+  // what the bounded one's table has to stay equal to.
+  GHTTP_HpackDecoder * model = nullptr;
+  if (check_reencode) {
+    GHTTP_HpackLimits open = lim;
+    open.max_header_list_bytes = SIZE_MAX / 2;
+    open.max_header_count = SIZE_MAX / 2;
+    REQUIRE(ghttp_hpack_decoder_create(nullptr, &open, table, &model) == GHTTP_OK, "model");
+  }
   for (const std::string & b : blocks) {
     GHTTP_Headers * h = nullptr;
     GHTTP_Result r = ghttp_headers_create(alloc, &h);
@@ -79,15 +90,41 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
     r = ghttp_hpack_decode(d, b.data(), b.size(), h);
     REQUIRE(r == GHTTP_OK || r == GHTTP_ERR_CORRUPT || r == GHTTP_ERR_LIMIT || r == GHTTP_ERR_OOM,
         "decode returned an unexpected result");
-    out.transcript += "R" + std::to_string(r) + "\n";
+    const GHTTP_HpackExcess excess = ghttp_hpack_decoder_excess(d);
+    REQUIRE(excess == GHTTP_HPACK_EXCESS_NONE || r == GHTTP_ERR_LIMIT, "an excess without LIMIT");
+    const bool usable = r == GHTTP_OK || excess != GHTTP_HPACK_EXCESS_NONE;
+    REQUIRE(ghttp_hpack_decoder_failed(d) == !usable, "failed() disagrees with the result");
+    out.transcript += "R" + std::to_string(r) + " X" + std::to_string(excess) + "\n";
     std::string list;
     for (size_t i = 0; i < ghttp_headers_count(h); i++) {
       GHTTP_Field f;
       REQUIRE(ghttp_headers_at(h, i, &f) == GHTTP_OK, "field");
       list.append(f.name, f.name_len).append(":").append(f.value, f.value_len).append("\n");
     }
-    if (r == GHTTP_OK) {
+    if (model && usable) {
+      GHTTP_Headers * all = nullptr;
+      REQUIRE(ghttp_headers_create(nullptr, &all) == GHTTP_OK, "headers");
+      REQUIRE(ghttp_hpack_decode(model, b.data(), b.size(), all) == GHTTP_OK,
+          "a block that only passed a bound does not decode without it");
+      REQUIRE(ghttp_headers_count(h) <= ghttp_headers_count(all)
+              && (r != GHTTP_OK || ghttp_headers_count(h) == ghttp_headers_count(all)),
+          "the bounded list is not a prefix");
+      for (size_t i = 0; i < ghttp_headers_count(h); i++) {
+        GHTTP_Field x, y;
+        ghttp_headers_at(h, i, &x);
+        ghttp_headers_at(all, i, &y);
+        REQUIRE(x.name_len == y.name_len && x.value_len == y.value_len
+                && memcmp(x.name, y.name, x.name_len) == 0
+                && memcmp(x.value, y.value, x.value_len) == 0,
+            "the bounded list is not a prefix");
+      }
+      ghttp_headers_destroy(all);
+      REQUIRE(table_text(d) == table_text(model), "the table is not the unbounded decoder's");
+    }
+    if (usable) {
       out.transcript += list + table_text(d);
+    }
+    if (r == GHTTP_OK) {
       if (check_reencode) {
         // Encode the decoded list with a fresh encoder and decode that: the
         // same list must come back.
@@ -126,7 +163,8 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
     ghttp_headers_destroy(h);
     if (r != GHTTP_OK) {
       out.result = r;
-      REQUIRE(ghttp_hpack_decoder_failed(d), "a failed decode left the decoder usable");
+    }
+    if (!usable) {
       GHTTP_Headers * h3 = nullptr;
       if (ghttp_headers_create(alloc, &h3) == GHTTP_OK) {
         REQUIRE(ghttp_hpack_decode(d, "\x82", 1, h3) == r, "a failed decoder did not stay failed");
@@ -135,6 +173,7 @@ Result run(const GHTTP_HpackLimits & lim, size_t table, const std::vector<std::s
       break;
     }
   }
+  ghttp_hpack_decoder_destroy(model);
   ghttp_hpack_decoder_destroy(d);
   return out;
 }

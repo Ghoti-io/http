@@ -193,6 +193,7 @@ struct GHTTP_HpackDecoder {
   size_t cap;          // the largest size update the peer may name
   bool must_update;    // the cap was lowered below the table's maximum
   GHTTP_Result failed;
+  GHTTP_HpackExcess excess;  // of the block being, or last, decoded
   uint8_t * scratch[2];
   size_t scratch_cap[2];
 };
@@ -276,6 +277,10 @@ static GHTTP_Result entry_out(const Table * t, size_t index, GHTTP_Field * out) 
 GHTTP_Result ghttp_hpack_decoder_table_entry(
     const GHTTP_HpackDecoder * d, size_t index, GHTTP_Field * out) {
   return d ? entry_out(&d->table, index, out) : GHTTP_ERR_INVALID;
+}
+
+GHTTP_HpackExcess ghttp_hpack_decoder_excess(const GHTTP_HpackDecoder * d) {
+  return d ? d->excess : GHTTP_HPACK_EXCESS_NONE;
 }
 
 int ghttp_hpack_decoder_failed(const GHTTP_HpackDecoder * d) {
@@ -444,19 +449,25 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
         return GHTTP_ERR_CORRUPT;
       }
     }
-    if (count >= d->limits.max_header_count) {
-      return GHTTP_ERR_LIMIT;
-    }
+    // Over the list or the field count, the block is still decoded to its end:
+    // the insertions after that point are part of the state the peer's
+    // encoder has (RFC 9113 sections 4.3 and 10.5.1). Only the output stops.
     size_t cost = nlen + vlen + ENTRY_OVERHEAD;
-    if (cost > d->limits.max_header_list_bytes
-        || list_bytes > d->limits.max_header_list_bytes - cost) {
-      return GHTTP_ERR_LIMIT;
+    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      if (count >= d->limits.max_header_count) {
+        d->excess = GHTTP_HPACK_EXCESS_FIELD_COUNT;
+      } else if (cost > d->limits.max_header_list_bytes
+          || list_bytes > d->limits.max_header_list_bytes - cost) {
+        d->excess = GHTTP_HPACK_EXCESS_LIST_BYTES;
+      }
     }
-    count++;
-    list_bytes += cost;
-    r = ghttp_headers_add_raw(out, name, nlen, value, vlen);
-    if (r != GHTTP_OK) {
-      return r;
+    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      count++;
+      list_bytes += cost;
+      r = ghttp_headers_add_raw(out, name, nlen, value, vlen);
+      if (r != GHTTP_OK) {
+        return r;
+      }
     }
     if (add) {
       r = table_add(&d->table, name, nlen, value, vlen);
@@ -474,16 +485,19 @@ GHTTP_Result ghttp_hpack_decode(GHTTP_HpackDecoder * d, const void * block,
     return GHTTP_ERR_INVALID;
   }
   if (d->failed != GHTTP_OK) {
-    return d->failed;
+    return d->failed;  // excess was cleared when it failed
   }
   // An empty block may arrive as NULL; pointer arithmetic on it is not defined.
   static const uint8_t none[1] = {0};
   const uint8_t * p = block ? (const uint8_t *)block : none;
+  d->excess = GHTTP_HPACK_EXCESS_NONE;
   GHTTP_Result r = decode_block(d, p, p + len, out);
   if (r != GHTTP_OK) {
     d->failed = r;
+    d->excess = GHTTP_HPACK_EXCESS_NONE;
+    return r;
   }
-  return r;
+  return d->excess == GHTTP_HPACK_EXCESS_NONE ? GHTTP_OK : GHTTP_ERR_LIMIT;
 }
 
 // ---------------------------------------------------------------------------

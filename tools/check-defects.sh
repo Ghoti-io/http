@@ -353,21 +353,16 @@ plant h2-stream-state-skip src/http/h2conn.c testH2conn \
 
 plant h2-rapid-reset-not-counted src/http/h2conn.c testH2conn \
   'H2Abuse.RapidResetStopsAtTheLimitPlusOne_Cve2023_44487' \
-  '      if (++c->n_rst > c->limits.max_rst_per_interval) {
-        return calm(c, "too many RST_STREAM frames");
-      }
-      return on_rst(c, &f);' \
-  '      if (++c->n_rst > c->limits.max_rst_per_interval && 0) {
-        return calm(c, "too many RST_STREAM frames");
-      }
-      return on_rst(c, &f);'
+  '      GHTTP_Result counted = count_provoked(c);
+      return counted != GHTTP_OK ? counted : on_rst(c, &f);' \
+  '      return on_rst(c, &f);'
 
 plant h2-own-resets-not-counted src/http/h2conn.c testH2conn \
   'H2Abuse.ResetsThisEndpointSendsBecauseOfThePeerCountTowardRapidReset' \
-  '  if (counted && ++c->n_rst > c->limits.max_rst_per_interval) {
-    return calm(c, "too many RST_STREAM frames");
-  }' \
-  '  (void)counted;'
+  '  if (counted) {
+    r = count_provoked(c);' \
+  '  if (counted && 0) {
+    r = count_provoked(c);'
 
 plant h2-goaway-names-an-unaccepted-block src/http/h2conn.c testH2conn \
   'H2Goaway.ABlockThatWasNeverAcceptedIsNotNamedByTheGoaway_Section6_8' \
@@ -384,6 +379,43 @@ plant h2-reset-in-block-not-discarded src/http/h2conn.c testH2conn \
   'H2Streams.ResettingAStreamBetweenItsHeadersAndItsContinuationKeepsHpackInStep' \
   '    c->hb_kind = KIND_DISCARD;  // its block is still arriving: decode it, drop it' \
   '    (void)0;  // its block is still arriving: decode it, drop it'
+
+# A header section over the list or field-count bound (RFC 9113 section
+# 10.5.1): the block is decoded to its end, the table kept, nothing dropped is
+# held, and it costs the peer from the reset budget.
+plant h2-oversize-block-stops-the-decoder src/http/hpack.c testH2conn \
+  'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
+  '    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      count++;' \
+  '    if (d->excess != GHTTP_HPACK_EXCESS_NONE) {
+      return GHTTP_OK;  // PLANTED: stop at the bound
+    }
+    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      count++;'
+
+plant h2-dropped-fields-still-copied src/http/hpack.c testH2conn \
+  'H2HeaderLimits.AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits' \
+  '    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      count++;' \
+  '    if (d->excess == GHTTP_HPACK_EXCESS_NONE || out) {
+      count++;'
+
+plant hpack-insertion-skipped-while-dropping src/http/hpack.c testH2conn \
+  'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
+  '    if (add) {
+      r = table_add(' \
+  '    if (add && d->excess == GHTTP_HPACK_EXCESS_NONE) {
+      r = table_add('
+
+plant h2-oversize-discarded-block-not-counted src/http/h2conn.c testH2conn \
+  'H2HeaderLimits.AnOversizeBlockOnAStreamWeResetIsDecodedDroppedAndCounted' \
+  '    return over ? count_provoked(c) : GHTTP_OK;' \
+  '    return GHTTP_OK;'
+
+plant h2-oversize-block-above-goaway-not-counted src/http/h2conn.c testH2conn \
+  'H2HeaderLimits.AnOversizeBlockAboveTheGoawayIsRefusedAndStillCounted' \
+  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, over);' \
+  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);'
 
 # WebSocket (story 3c). The four the spec names, and the rest of the checks that
 # a frame codec is judged by: each is one condition removed or one constant
@@ -946,7 +978,7 @@ plant h2-goaway-without-debug-refused-when-the-output-is-full src/http/h2conn.c 
 
 plant h2-refusal-after-goaway-counted-as-a-reset src/http/h2conn.c testH2conn \
   'H2GracefulGoaway.StreamsRefusedAfterTheGoawayDoNotCountTowardTheResetBudget_Section6_8' \
-  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, false);' \
+  '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, over);' \
   '          c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, true);'
 
 # Connection credit and stream credit returned apart (RFC 9113 sections 5.2

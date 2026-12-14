@@ -75,6 +75,9 @@ def main(root):
           + frame(8, 0, 0, struct.pack(">I", 5)))
     write(h2, "rst-priority.seed", bytes([srv | 0x0a, 7]) + hdr(B_REQ, 1, 4)
           + frame(2, 0, 1, struct.pack(">IB", 0, 15)) + frame(3, 0, 1, struct.pack(">I", 8)))
+    # Profile 3 bounds the list at 100 octets and 3 fields: stream errors.
+    write(h2, "list-over-limit.seed", bytes([srv | 0x06, 26]) + hdr(B_REQ, 1)
+          + hdr(B_REQ2, 3) + hdr(b"\x82", 5))
     write(h2, "goaway.seed", bytes([srv, 8]) + hdr(B_REQ, 1) + frame(7, 0, 0, struct.pack(">II", 1, 0) + b"bye"))
     write(h2, "padded-data.seed", bytes([srv, 9]) + hdr(B_POST, 1, 4)
           + frame(0, 9, 1, b"\x03" + b"abc" + b"\x00" * 3))
@@ -116,6 +119,10 @@ def main(root):
     # length-prefixed blocks.
     def blocks(*bs):
         return b"".join(bytes([len(b)]) + b for b in bs)
+    # Profile 1 bounds the field count at 3: the block is over it and inserts
+    # after the bound, and the next one refers to what it inserted.
+    write(hp, "over-count.seed", bytes([0x01]) + blocks(
+        bytes.fromhex("82828282" "400161" "0162"), bytes.fromhex("be")))
     write(hp, "c4-requests.seed", bytes([0x08]) + blocks(
         bytes.fromhex("828684418cf1e3c2e5f23a6ba0ab90f4ff"),
         bytes.fromhex("828684be5886a8eb10649cbf"),
