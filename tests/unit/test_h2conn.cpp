@@ -3399,6 +3399,22 @@ TEST(H2Priority, APriorityUpdateThatBreaksARuleEndsTheConnection_Rfc9218_7_1) {
   EXPECT_EQ(goaway_code(parse_frames(c.out, true)), static_cast<int>(GHTTP_H2_PROTOCOL_ERROR));
 }
 
+// ---- The stream table -------------------------------------------------------
+
+// Streams leave the table from its middle: every one that stays is still found.
+TEST(H2Streams, AStreamIsFoundAfterOthersHaveClosedAroundIt) {
+  OpenServer o;
+  for (uint32_t id = 1; id <= 13; id += 2) {
+    ASSERT_EQ(o.request(id, request_list("POST", "/"), END_HEADERS).size(), 1u);
+  }
+  o.feed(rst(5, GHTTP_H2_CANCEL) + rst(1, GHTTP_H2_CANCEL) + rst(9, GHTTP_H2_CANCEL));
+  for (uint32_t id : {3u, 7u, 11u, 13u}) {
+    EXPECT_EQ(o.feed(data(id, "x")),
+        (Events{"DATA " + std::to_string(id) + " \"x\""}))
+        << id;
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

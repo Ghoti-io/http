@@ -294,13 +294,28 @@ static bool peer_initiated(const GHTTP_H2Conn * c, uint32_t id) {
   return c->role == GHTTP_H2_SERVER ? (id & 1u) != 0 : (id & 1u) == 0;
 }
 
-static Stream * stream_find(GHTTP_H2Conn * c, uint32_t id) {
-  for (size_t i = 0; i < c->nstreams; i++) {
-    if (c->streams[i].id == id) {
-      return &c->streams[i];
+/*
+ * The table is in the order of the stream identifiers, which only rise: a
+ * server opens none and a client's are its own. So a stream is found by
+ * halving, and finding one costs nothing that grows with every other one.
+ */
+static size_t stream_index(const GHTTP_H2Conn * c, uint32_t id) {
+  size_t lo = 0;
+  size_t hi = c->nstreams;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (c->streams[mid].id < id) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
     }
   }
-  return NULL;
+  return lo;
+}
+
+static Stream * stream_find(GHTTP_H2Conn * c, uint32_t id) {
+  size_t i = stream_index(c, id);
+  return i < c->nstreams && c->streams[i].id == id ? &c->streams[i] : NULL;
 }
 
 static const Stream * stream_find_const(const GHTTP_H2Conn * c, uint32_t id) {
@@ -439,15 +454,15 @@ static GHTTP_Result credit_stream(GHTTP_H2Conn * c, Stream * s, uint64_t n) {
 /** Drop a stream from the table and remember how it ended. */
 static GHTTP_Result stream_remove(GHTTP_H2Conn * c, uint32_t id, ClosedHow how) {
   GHTTP_Result r = GHTTP_OK;
-  for (size_t i = 0; i < c->nstreams; i++) {
-    if (c->streams[i].id == id) {
-      uint64_t held = c->streams[i].recv_conn_held;
-      c->streams[i] = c->streams[--c->nstreams];
-      if (held > 0) {
-        // Data the application will never consume must not leak window.
-        r = credit_connection(c, held);
-      }
-      break;
+  size_t i = stream_index(c, id);
+  if (i < c->nstreams && c->streams[i].id == id) {
+    uint64_t held = c->streams[i].recv_conn_held;
+    c->nstreams--;
+    memmove(&c->streams[i], &c->streams[i + 1],
+        (c->nstreams - i) * sizeof c->streams[0]);
+    if (held > 0) {
+      // Data the application will never consume must not leak window.
+      r = credit_connection(c, held);
     }
   }
   closed_add(c, id, how);

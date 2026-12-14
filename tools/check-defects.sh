@@ -354,6 +354,13 @@ plant h2-priority-update-unchecked src/http/h2conn.c testH2conn \
   '        GHTTP_Result checked = GHTTP_OK;
         (void)check_priority_update;'
 
+plant h2-stream-table-unordered src/http/h2conn.c testH2conn \
+  'H2Streams.AStreamIsFoundAfterOthersHaveClosedAroundIt' \
+  '    c->nstreams--;
+    memmove(&c->streams[i], &c->streams[i + 1],
+        (c->nstreams - i) * sizeof c->streams[0]);' \
+  '    c->streams[i] = c->streams[--c->nstreams];'
+
 plant hpack-table-size-not-enforced src/http/hpack.c testHpack \
   'HpackDecoder.AnUpdateAboveTheAdvertisedMaximumIsACompressionError' \
   '      if (v > d->cap) {
@@ -1096,11 +1103,11 @@ PY
 # receive-accounting invariant over the held-credit seeds.
 replay_plant h2-closed-stream-keeps-its-held-connection-credit src/http/h2conn.c h2conn \
   'connection receive credit lost or given twice' \
-  '      if (held > 0) {
-        // Data the application will never consume must not leak window.
-        r = credit_connection(c, held);
-      }' \
-  '      (void)held;'
+  '    if (held > 0) {
+      // Data the application will never consume must not leak window.
+      r = credit_connection(c, held);
+    }' \
+  '    (void)held;'
 
 # The authority grammar and the Host rule built on it (RFC 3986 section 3.2,
 # RFC 9112 section 3.2).
