@@ -424,6 +424,14 @@ plant hpack-cookie-crumbs-uncounted src/http/hpack.c testH2conn \
   '      if (cookie && cookies >= d->limits.max_cookie_fields) {' \
   '      if (cookie && cookies >= d->limits.max_cookie_fields && 0) {'
 
+# A header block is pending from its first frame's first octets, not only once
+# that frame is whole.
+plant h2-partial-headers-not-a-pending-block src/http/h2conn.c testH2conn \
+  'H2Pending.AHeaderBlockIsPendingFromTheFirstOctetOfItsHeadersFrame_Rfc9113Section4_3' \
+  '    out->type = out->frame_type == GHTTP_H2_HEADERS
+        ? GHTTP_H2_PENDING_HEADER_BLOCK : GHTTP_H2_PENDING_FRAME;' \
+  '    out->type = GHTTP_H2_PENDING_FRAME;  // PLANTED: a block only once a frame of it is whole'
+
 # WebSocket (story 3c). The four the spec names, and the rest of the checks that
 # a frame codec is judged by: each is one condition removed or one constant
 # changed, and each is caught by the test written for the rule it breaks.

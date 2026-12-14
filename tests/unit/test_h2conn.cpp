@@ -2866,6 +2866,151 @@ TEST(H2SplitCredit, AResetStreamReturnsOnlyTheConnectionCreditStillHeld) {
       << "30000 held and 10000 already back: never 50000 (the window would pass its size)";
 }
 
+// ---- What is incomplete --------------------------------------------------------
+
+namespace {
+
+/** ghttp_h2_conn_pending() as text: kind, stream, frame type, offset, octets. */
+std::string pending_text(const GHTTP_H2Conn * c) {
+  GHTTP_H2Pending p;
+  EXPECT_EQ(ghttp_h2_conn_pending(c, &p), GHTTP_OK);
+  EXPECT_EQ(p.size, sizeof(p));
+  static const char * names[] = {"none", "preface", "settings", "block", "frame"};
+  return std::string(names[p.type]) + " s" + std::to_string(p.stream_id) + " t"
+      + std::to_string(p.frame_type) + " @" + std::to_string(p.offset) + " +"
+      + std::to_string(p.received);
+}
+
+std::string expect_text(const char * kind, uint32_t stream, int type, size_t offset, size_t got) {
+  return std::string(kind) + " s" + std::to_string(stream) + " t" + std::to_string(type)
+      + " @" + std::to_string(offset) + " +" + std::to_string(got);
+}
+
+/** What should be pending after the first @p n octets of a server's input. */
+struct Part {
+  const char * kind;  ///< "settings", "block" (a frame of a header block) or "frame".
+  std::string bytes;
+  uint32_t stream;
+  bool ends_block;
+};
+
+std::string model(const std::vector<Part> & parts, size_t n) {
+  const size_t preface = GHTTP_H2_PREFACE_SIZE;
+  if (n < preface) return expect_text("preface", 0, -1, 0, n);
+  size_t at = preface;
+  size_t block_at = 0;
+  bool in_block = false;
+  uint32_t block_stream = 0;
+  bool first = true;
+  for (const Part & part : parts) {
+    const size_t end = at + part.bytes.size();
+    const bool block = std::string(part.kind) == "block";
+    if (n < end) {
+      const size_t have = n - at;
+      const int type = have >= 4 ? static_cast<uint8_t>(part.bytes[3]) : -1;
+      const uint32_t stream = have >= 9 ? part.stream : 0;
+      if (first) return expect_text("settings", 0, type, at, have);
+      if (in_block) return expect_text("block", block_stream, type, block_at, n - block_at);
+      if (have == 0) return expect_text("none", 0, -1, 0, 0);
+      return expect_text(block && have >= 4 ? "block" : "frame", stream, type, at, have);
+    }
+    if (block && !in_block) {
+      in_block = true;
+      block_at = at;
+      block_stream = part.stream;
+    }
+    if (part.ends_block) in_block = false;
+    first = false;
+    at = end;
+  }
+  if (in_block) return expect_text("block", block_stream, -1, block_at, n - block_at);
+  return expect_text("none", 0, -1, 0, 0);
+}
+
+} // namespace
+
+TEST(H2Pending, EveryStateOfAServersInputOneOctetAtATime) {
+  Block blk;
+  const std::string one = blk(request_list("POST"));
+  const std::string two = blk(request_list());
+  const std::vector<Part> parts = {
+      {"frame", settings({{3, 7}}), 0, false},
+      {"frame", settings_ack(), 0, false},
+      {"block", headers(1, one.substr(0, 3), 0), 1, false},
+      {"block", continuation(1, one.substr(3, 2), false), 1, false},
+      {"block", continuation(1, one.substr(5), true), 1, true},
+      {"frame", data(1, "body"), 1, false},
+      {"block", headers(3, two, END_HEADERS | END_STREAM), 3, true},
+      {"frame", ping(), 0, false},
+      {"frame", data(1, "more", true), 1, false},
+  };
+  std::string input = GHTTP_H2_PREFACE;
+  for (const Part & part : parts) input += part.bytes;
+  GHTTP_H2Limits l = limits();
+  Side s(GHTTP_H2_SERVER, &l);
+  EXPECT_EQ(pending_text(s.c), model(parts, 0));
+  for (size_t i = 0; i < input.size(); i++) {
+    s.feed(input.substr(i, 1));
+    ASSERT_EQ(s.result, GHTTP_OK) << i;
+    ASSERT_EQ(pending_text(s.c), model(parts, i + 1)) << "after octet " << i + 1;
+  }
+  // The same readings when the pieces are not single octets.
+  for (size_t piece : {7u, 23u, 64u}) {
+    Side t(GHTTP_H2_SERVER, &l);
+    for (size_t i = 0; i < input.size(); i += piece) {
+      t.feed(input.substr(i, piece));
+      ASSERT_EQ(pending_text(t.c), model(parts, std::min(i + piece, input.size())))
+          << piece << " octets at a time, at " << i;
+    }
+  }
+}
+
+TEST(H2Pending, AHeaderBlockIsPendingFromTheFirstOctetOfItsHeadersFrame_Rfc9113Section4_3) {
+  OpenServer o;
+  const std::string before = pending_text(o.s.c);
+  EXPECT_EQ(before, expect_text("none", 0, -1, 0, 0));
+  const size_t at = client_open().size() + settings_ack().size();
+  const std::string frame_bytes = headers(1, o.blk(request_list()), END_HEADERS | END_STREAM);
+  o.feed(frame_bytes.substr(0, 3));
+  EXPECT_EQ(pending_text(o.s.c), expect_text("frame", 0, -1, at, 3));
+  o.feed(frame_bytes.substr(3, 7));
+  EXPECT_EQ(pending_text(o.s.c), expect_text("block", 1, GHTTP_H2_HEADERS, at, 10))
+      << "the same offset, so the same thing";
+  o.feed(frame_bytes.substr(10));
+  EXPECT_EQ(pending_text(o.s.c), expect_text("none", 0, -1, 0, 0));
+}
+
+TEST(H2Pending, AFrameJustReportedIsNotPendingAndNothingIsAfterAFailure) {
+  OpenServer o;
+  const std::string bytes = ping() + data(1, "x").substr(0, 5);
+  size_t used = 0;
+  GHTTP_H2Event ev;
+  ASSERT_EQ(ghttp_h2_conn_feed(o.s.c, bytes.data(), bytes.size(), &used, &ev), GHTTP_OK);
+  ASSERT_EQ(ev.type, GHTTP_H2_EVENT_PING);
+  EXPECT_EQ(pending_text(o.s.c), expect_text("none", 0, -1, 0, 0));
+  ASSERT_EQ(ghttp_h2_conn_feed(o.s.c, bytes.data() + used, bytes.size() - used, &used, &ev),
+      GHTTP_OK);
+  const size_t at = client_open().size() + settings_ack().size() + ping().size();
+  EXPECT_EQ(pending_text(o.s.c), expect_text("frame", 0, GHTTP_H2_DATA, at, 5));
+  const std::string rest(9, '\0');
+  o.feed(rest);  // a DATA frame on stream 0 ends the connection
+  ASSERT_NE(o.s.result, GHTTP_OK);
+  EXPECT_EQ(pending_text(o.s.c), expect_text("none", 0, -1, 0, 0));
+}
+
+TEST(H2Pending, AClientWaitsForTheServersSettingsAndArgumentsAreChecked) {
+  GHTTP_H2Limits l = limits();
+  Side s(GHTTP_H2_CLIENT, &l);
+  EXPECT_EQ(pending_text(s.c), expect_text("settings", 0, -1, 0, 0));
+  s.feed(settings({}).substr(0, 4));
+  EXPECT_EQ(pending_text(s.c), expect_text("settings", 0, GHTTP_H2_SETTINGS, 0, 4));
+  s.feed(settings({}).substr(4));
+  EXPECT_EQ(pending_text(s.c), expect_text("none", 0, -1, 0, 0));
+  GHTTP_H2Pending p;
+  EXPECT_EQ(ghttp_h2_conn_pending(nullptr, &p), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_pending(s.c, nullptr), GHTTP_ERR_INVALID);
+}
+
 // ---- Header sections over the advertised limits: RFC 9113 section 10.5.1 -----
 
 TEST(H2HeaderLimits, AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted) {

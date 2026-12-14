@@ -227,3 +227,22 @@ exact, and the connection reports a stream error ENHANCE_YOUR_CALM.
 - *The peer pays for each one.* Decoding to the end of a block costs more than
   stopping, so every oversize block counts toward the per-interval reset
   budget, including one on a stream that is already closed.
+
+## What the peer has not finished (HTTP/2)
+
+**Need.** A server bounds how long the preface, the first SETTINGS, a header
+block and a frame may take to arrive. The codec holds a partial frame itself,
+and no event reports it.
+
+**Provided.** `ghttp_h2_conn_pending()` names what is incomplete, its stream,
+and the octets of it received.
+
+**Decisions.**
+
+- *The connection still has no clock.* It says what is pending; the caller
+  says for how long it may be.
+- *The offset in the input identifies it.* A caller that looks after each read
+  would otherwise take a busy peer, whose every read ends inside a frame, for
+  one frame that never ends.
+- *The octets of a partial DATA frame are counted,* so that a rate bound on a
+  request body sees a slow 16 KiB frame advancing.

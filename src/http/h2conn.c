@@ -87,6 +87,8 @@ struct GHTTP_H2Conn {
   // Input.
   size_t preface_pos;      // server: preface octets matched
   bool settings_received;  // the peer's first frame has been seen
+  bool settings_done;      // and has arrived whole
+  uint64_t in_total;       // octets of the peer's input used
   GHTTP_Buffer * in;       // the frame being gathered: header, then payload
   bool have_header;
   GHTTP_H2FrameHeader hdr;
@@ -100,6 +102,7 @@ struct GHTTP_H2Conn {
   uint32_t hb_stream;
   bool hb_end_stream;
   uint32_t hb_frames;
+  uint64_t hb_wire;        // octets of the block's whole frames, headers included
   GHTTP_Buffer * hb;
 
   // Output.
@@ -864,6 +867,7 @@ static GHTTP_Result start_block(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   c->hb_stream = id;
   c->hb_end_stream = f->end_stream;
   c->hb_frames = 1;
+  c->hb_wire = GHTTP_H2_FRAME_HEADER_SIZE + (uint64_t)f->header.length;
   return GHTTP_OK;
 }
 
@@ -901,6 +905,7 @@ static GHTTP_Result on_continuation(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   if (r != GHTTP_OK) {
     return r;
   }
+  c->hb_wire += GHTTP_H2_FRAME_HEADER_SIZE + (uint64_t)f->header.length;
   return f->end_headers ? complete_block(c) : GHTTP_OK;
 }
 
@@ -1230,6 +1235,7 @@ static GHTTP_Result apply_peer_setting(
 }
 
 static GHTTP_Result on_settings(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
+  c->settings_done = true;  // the first one, which ends the preface, is in
   if (++c->n_settings > c->limits.max_settings_per_interval) {
     return calm(c, "too many SETTINGS frames");
   }
@@ -1472,11 +1478,8 @@ static GHTTP_Result take_header(GHTTP_H2Conn * c, const uint8_t * data,
   return GHTTP_OK;
 }
 
-GHTTP_Result ghttp_h2_conn_feed(GHTTP_H2Conn * c, const void * data, size_t len,
+static GHTTP_Result feed_input(GHTTP_H2Conn * c, const void * data, size_t len,
     size_t * consumed, GHTTP_H2Event * event) {
-  if (!c || !consumed || !event || (!data && len > 0)) {
-    return GHTTP_ERR_INVALID;
-  }
   // Both outputs are written on every return, so none is ever stale.
   *consumed = 0;
   memset(event, 0, sizeof(*event));
@@ -1568,6 +1571,59 @@ GHTTP_Result ghttp_h2_conn_feed(GHTTP_H2Conn * c, const void * data, size_t len,
     c->have_header = false;
     c->frame_done = false;
   }
+  return GHTTP_OK;
+}
+
+GHTTP_Result ghttp_h2_conn_feed(GHTTP_H2Conn * c, const void * data, size_t len,
+    size_t * consumed, GHTTP_H2Event * event) {
+  if (!c || !consumed || !event || (!data && len > 0)) {
+    return GHTTP_ERR_INVALID;
+  }
+  GHTTP_Result r = feed_input(c, data, len, consumed, event);
+  c->in_total += *consumed;
+  return r;
+}
+
+GHTTP_Result ghttp_h2_conn_pending(
+    const GHTTP_H2Conn * c, GHTTP_H2Pending * out) {
+  if (!c || !out) {
+    return GHTTP_ERR_INVALID;
+  }
+  memset(out, 0, sizeof(*out));
+  out->size = sizeof(*out);
+  out->type = GHTTP_H2_PENDING_NONE;
+  out->frame_type = -1;
+  if (c->failed != GHTTP_OK) {
+    return GHTTP_OK;
+  }
+  if (c->role == GHTTP_H2_SERVER && c->preface_pos < GHTTP_H2_PREFACE_SIZE) {
+    out->type = GHTTP_H2_PENDING_PREFACE;
+    out->received = c->preface_pos;
+    return GHTTP_OK;  // the input's first octets: offset 0
+  }
+  // The octets of a frame still arriving. A frame just reported is complete,
+  // though its bytes are kept until the next feed.
+  size_t have = c->frame_done ? 0 : ghttp_buffer_size(c->in);
+  if (have >= 4) {
+    out->frame_type = ((const uint8_t *)ghttp_buffer_data(c->in))[3];
+  }
+  uint32_t stream = have >= GHTTP_H2_FRAME_HEADER_SIZE ? c->hdr.stream_id : 0;
+  if (!c->settings_done) {
+    out->type = GHTTP_H2_PENDING_SETTINGS;
+    out->received = have;
+  } else if (c->hb_active) {
+    out->type = GHTTP_H2_PENDING_HEADER_BLOCK;
+    out->stream_id = c->hb_stream;
+    out->received = c->hb_wire + have;
+  } else if (have > 0) {
+    out->type = out->frame_type == GHTTP_H2_HEADERS
+        ? GHTTP_H2_PENDING_HEADER_BLOCK : GHTTP_H2_PENDING_FRAME;
+    out->stream_id = stream;
+    out->received = have;
+  } else {
+    return GHTTP_OK;
+  }
+  out->offset = c->in_total - out->received;
   return GHTTP_OK;
 }
 

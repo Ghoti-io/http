@@ -311,6 +311,16 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
     } while (ev.type != GHTTP_H2_EVENT_NEED_MORE);
     if (failed) break;
   }
+  // What is left incomplete is the same however the input was cut.
+  GHTTP_H2Pending pending;
+  REQUIRE(ghttp_h2_conn_pending(c, &pending) == GHTTP_OK, "pending");
+  t += "P" + std::to_string(pending.type) + " s" + std::to_string(pending.stream_id) + " t"
+      + std::to_string(pending.frame_type) + " @" + std::to_string(pending.offset) + " +"
+      + std::to_string(pending.received) + "\n";
+  REQUIRE(pending.type == GHTTP_H2_PENDING_NONE || failed
+          || (ghttp_h2_conn_finish(c) == GHTTP_OK)
+              == (pending.received == 0),
+      "pending() and finish() disagree");
   check_recv_accounting(c, held, limits.manual_flow_control != 0);
   for (auto & entry : held) {
     give(entry.first, true, true);

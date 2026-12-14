@@ -396,6 +396,51 @@ typedef struct GHTTP_H2Event {
 
 typedef struct GHTTP_H2Conn GHTTP_H2Conn;
 
+/** What of the peer's input has begun and not finished. */
+typedef enum GHTTP_H2PendingType {
+  /** Nothing: the input so far ends on a frame boundary outside a header block. */
+  GHTTP_H2_PENDING_NONE = 0,
+  /** At a server, the 24 octets of the client's preface (from the start). */
+  GHTTP_H2_PENDING_PREFACE,
+  /** The peer's first SETTINGS frame, which ends its preface (RFC 9113 3.4). */
+  GHTTP_H2_PENDING_SETTINGS,
+  /**
+   * A header block: a HEADERS frame and its CONTINUATIONs, up to the frame that
+   * carries END_HEADERS (RFC 9113 section 4.3), whole frames or not.
+   */
+  GHTTP_H2_PENDING_HEADER_BLOCK,
+  /** Any other frame. */
+  GHTTP_H2_PENDING_FRAME
+} GHTTP_H2PendingType;
+
+/** What ghttp_h2_conn_pending() reports. */
+typedef struct GHTTP_H2Pending {
+  size_t size;  ///< sizeof(GHTTP_H2Pending) as the library wrote it.
+  GHTTP_H2PendingType type;
+  /**
+   * The stream it belongs to; 0 for the connection's, and until the header of
+   * a first frame has arrived whole.
+   */
+  uint32_t stream_id;
+  /**
+   * The type octet of the frame that is partly received; -1 if the input ends
+   * between frames or before that frame's fourth octet.
+   */
+  int frame_type;
+  /**
+   * The octets of the peer's input before the first octet of what is pending.
+   * Two readings with the same value are of the same thing, however much of it
+   * has arrived in between.
+   */
+  uint64_t offset;
+  /**
+   * The octets of it received, frame headers and padding included: from the
+   * first octet of the HEADERS frame for a header block.
+   */
+  uint64_t received;
+  uint64_t reserved[2];
+} GHTTP_H2Pending;
+
 GHTTP_API GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
     GHTTP_H2Role role, const GHTTP_H2Limits * limits, GHTTP_H2Conn ** out);
 
@@ -433,6 +478,24 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_feed(GHTTP_H2Conn * conn, const void * data
  * connection's own error if it has failed. Nothing is changed.
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_finish(const GHTTP_H2Conn * conn);
+
+/**
+ * What the peer has begun and not finished: for a caller that bounds how long
+ * each may take, since the connection has no clock. It covers input the
+ * connection is holding in the middle of a frame, of which no event has told.
+ *
+ * Read it after ghttp_h2_conn_feed() has used all of its input. A header
+ * block is reported as one from the fourth octet of its HEADERS frame, where
+ * the frame's type arrives; before that it is a GHTTP_H2_PENDING_FRAME with
+ * the same @c offset. A connection that has failed reports
+ * GHTTP_H2_PENDING_NONE.
+ *
+ * @param[out] out Written whole.
+ * @return GHTTP_OK, or GHTTP_ERR_INVALID for a NULL argument (nothing is
+ *   written then).
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_pending(
+    const GHTTP_H2Conn * conn, GHTTP_H2Pending * out);
 
 /** The request of the last GHTTP_H2_EVENT_HEADERS at a server. Valid until the next feed. */
 GHTTP_API const GHTTP_Request * ghttp_h2_conn_request(const GHTTP_H2Conn * conn);
