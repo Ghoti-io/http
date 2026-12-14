@@ -238,8 +238,10 @@ typedef struct GHTTP_H2Limits {
    * RST_STREAM frames: the rapid-reset limit (CVE-2023-44487). Counted are the
    * frames the peer sends and the ones this endpoint sends because of what
    * the peer sent (a malformed request, a refused stream, a flow-control
-   * violation), and every header block over max_header_list_bytes,
-   * max_header_count or max_cookie_fields, whatever became of its stream; a reset the application asks for is not counted, nor is the
+   * violation), those the application sends with ghttp_h2_conn_refuse_stream()
+   * and the refusals it reports with ghttp_h2_conn_count_refusal(), and every
+   * header block over max_header_list_bytes,
+   * max_header_count or max_cookie_fields, whatever became of its stream; a reset asked for with ghttp_h2_conn_reset_stream() is not counted, nor is the
    * REFUSED_STREAM answering a stream above the last id of a GOAWAY this
    * endpoint sent (RFC 9113 section 6.8 lets those be discarded; the output
    * limit still bounds them).
@@ -636,9 +638,40 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_consume_connection(
 GHTTP_API GHTTP_Result ghttp_h2_conn_consume_stream(
     GHTTP_H2Conn * conn, uint32_t stream_id, size_t n);
 
-/** Reset a stream with RST_STREAM. */
+/**
+ * Reset a stream with RST_STREAM, on the application's own account: it is not
+ * counted against GHTTP_H2Limits::max_rst_per_interval. For a reset the peer
+ * provoked, use ghttp_h2_conn_refuse_stream().
+ */
 GHTTP_API GHTTP_Result ghttp_h2_conn_reset_stream(
     GHTTP_H2Conn * conn, uint32_t stream_id, uint32_t error_code);
+
+/**
+ * Reset a stream because of something the peer did: a request the application
+ * will not serve (REFUSED_STREAM, RFC 9113 section 8.7), or one the peer let
+ * stall. As ghttp_h2_conn_reset_stream(), and counted against
+ * GHTTP_H2Limits::max_rst_per_interval with the peer's own resets and the
+ * connection's. A peer that can make the other side reset streams at will has
+ * the rapid-reset attack without sending a RST_STREAM.
+ *
+ * @return GHTTP_OK; GHTTP_ERR_LIMIT when this one passed the limit (the
+ *   RST_STREAM and then the GOAWAY are in the output, and the connection has
+ *   failed); otherwise as ghttp_h2_conn_reset_stream(), and nothing is
+ *   counted when that fails.
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_refuse_stream(
+    GHTTP_H2Conn * conn, uint32_t stream_id, uint32_t error_code);
+
+/**
+ * Count one refusal that is not a reset, such as an error response to a request
+ * the application did not serve, against the same limit. It sends nothing.
+ *
+ * @return GHTTP_OK; GHTTP_ERR_LIMIT when this one passed the limit (the GOAWAY
+ *   is in the output, after anything already queued, and the connection has
+ *   failed); the connection's error if it had failed; GHTTP_ERR_INVALID for a
+ *   NULL connection.
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_count_refusal(GHTTP_H2Conn * conn);
 
 GHTTP_API GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * conn, const uint8_t data[8]);
 

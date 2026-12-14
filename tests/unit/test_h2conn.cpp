@@ -2866,6 +2866,63 @@ TEST(H2SplitCredit, AResetStreamReturnsOnlyTheConnectionCreditStillHeld) {
       << "30000 held and 10000 already back: never 50000 (the window would pass its size)";
 }
 
+// ---- Refusals the application makes because of the peer -----------------------
+
+TEST(H2Refusals, TwoHundredPassInAnIntervalAndTheNextFailsTheConnection_Cve2025_8671) {
+  GHTTP_H2Limits l = limits();
+  ASSERT_EQ(l.max_rst_per_interval, 200u);
+  OpenServer o(l);
+  ghttp_h2_conn_tick(o.s.c, 1000);
+  uint32_t id = 1;
+  for (int i = 0; i < 200; i++, id += 2) {
+    ASSERT_EQ(o.request(id).size(), 1u);
+    ASSERT_EQ(ghttp_h2_conn_refuse_stream(o.s.c, id, GHTTP_H2_REFUSED_STREAM), GHTTP_OK) << i;
+  }
+  auto w = o.wrote();
+  EXPECT_EQ(goaway_code(w), -1);
+  EXPECT_EQ(rst_code(w, 399), static_cast<int>(GHTTP_H2_REFUSED_STREAM));
+  ASSERT_EQ(o.request(id).size(), 1u);
+  EXPECT_EQ(ghttp_h2_conn_refuse_stream(o.s.c, id, GHTTP_H2_REFUSED_STREAM), GHTTP_ERR_LIMIT);
+  w = o.wrote();
+  EXPECT_EQ(rst_code(w, id), static_cast<int>(GHTTP_H2_REFUSED_STREAM));
+  EXPECT_EQ(goaway_code(w), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_ERR_LIMIT) << "failed for good";
+  EXPECT_EQ(o.feed(ping()), (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
+}
+
+TEST(H2Refusals, ARefusalThatIsNotAResetCountsTheSameAndTheIntervalRenews) {
+  GHTTP_H2Limits l = limits();
+  l.max_rst_per_interval = 3;
+  OpenServer o(l);
+  ghttp_h2_conn_tick(o.s.c, 1000);
+  o.request(1);
+  ASSERT_EQ(ghttp_h2_conn_refuse_stream(o.s.c, 1, GHTTP_H2_CANCEL), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_OK);
+  // The peer's own reset is in the same count.
+  o.request(3, request_list("POST"), END_HEADERS);
+  ASSERT_EQ(o.feed(rst(3, GHTTP_H2_CANCEL)).size(), 1u);
+  ghttp_h2_conn_tick(o.s.c, 1000 + l.interval_ms - 1);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_ERR_LIMIT) << "the interval is not over";
+  EXPECT_EQ(goaway_code(o.wrote()), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+
+  OpenServer p(l);
+  ghttp_h2_conn_tick(p.s.c, 1000);
+  for (int i = 0; i < 3; i++) ASSERT_EQ(ghttp_h2_conn_count_refusal(p.s.c), GHTTP_OK);
+  ghttp_h2_conn_tick(p.s.c, 1000 + l.interval_ms);
+  for (int i = 0; i < 3; i++) EXPECT_EQ(ghttp_h2_conn_count_refusal(p.s.c), GHTTP_OK) << i;
+}
+
+TEST(H2Refusals, AResetThatCannotBeSentCountsNothingAndArgumentsAreChecked) {
+  GHTTP_H2Limits l = limits();
+  l.max_rst_per_interval = 1;
+  OpenServer o(l);
+  EXPECT_EQ(ghttp_h2_conn_refuse_stream(o.s.c, 1, GHTTP_H2_CANCEL), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_refuse_stream(o.s.c, 0, GHTTP_H2_CANCEL), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_refuse_stream(nullptr, 1, GHTTP_H2_CANCEL), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(nullptr), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_OK) << "the one the limit allows";
+}
+
 // ---- What is incomplete --------------------------------------------------------
 
 namespace {

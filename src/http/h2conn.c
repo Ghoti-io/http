@@ -2087,6 +2087,26 @@ GHTTP_Result ghttp_h2_conn_reset_stream(
   return stream_remove(c, stream_id, HOW_SENT_RST);
 }
 
+GHTTP_Result ghttp_h2_conn_refuse_stream(
+    GHTTP_H2Conn * c, uint32_t stream_id, uint32_t error_code) {
+  GHTTP_Result r = ghttp_h2_conn_reset_stream(c, stream_id, error_code);
+  if (r == GHTTP_OK) {
+    r = count_provoked(c);
+  }
+  // Uncounted or not, the replies are bounded by what the peer drains.
+  return r == GHTTP_OK ? check_output(c) : r;
+}
+
+GHTTP_Result ghttp_h2_conn_count_refusal(GHTTP_H2Conn * c) {
+  if (!c) {
+    return GHTTP_ERR_INVALID;
+  }
+  if (c->failed != GHTTP_OK) {
+    return c->failed;
+  }
+  return count_provoked(c);
+}
+
 GHTTP_Result ghttp_h2_conn_ping(GHTTP_H2Conn * c, const uint8_t data[8]) {
   if (!c || !data) {
     return GHTTP_ERR_INVALID;

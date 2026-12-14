@@ -243,6 +243,15 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
                 + (ev.protocol ? ev.protocol : "-") + " t" + std::to_string(ev.tunnel) + "\n";
             REQUIRE((ev.protocol != nullptr) == (ghttp_request_protocol(q) != nullptr),
                 "the event and the request disagree about :protocol");
+            // Some requests are refused, so that the counted resets and
+            // refusals meet whatever the peer does.
+            if ((ev.stream_id & 6) == 4) {
+              note(ghttp_h2_conn_refuse_stream(c, ev.stream_id, GHTTP_H2_REFUSED_STREAM));
+              break;
+            }
+            if ((ev.stream_id & 6) == 6) {
+              note(ghttp_h2_conn_count_refusal(c));
+            }
             GHTTP_Response * rs = nullptr;
             if (ghttp_response_create(alloc, &rs) == GHTTP_OK) {
               GHTTP_Result sr = ghttp_response_set_status(

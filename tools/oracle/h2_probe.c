@@ -28,9 +28,8 @@
  *     id  kind  split  arg  hex
  *
  * and writes `id  split  json`, every string hex-encoded so that no byte needs
- * an escape. The three kinds, and the shape of each answer, are the spec the
- * reference drivers follow (containers/refs/; README of the h2 oracle in
- * notes/http/README.md):
+ * an escape. The reference drivers in containers/refs/ follow the same three
+ * kinds and the same shape of each answer:
  *
  *   h2  the hex is a client's whole byte stream, preface first. This library
  *       is run as a server over it, whole (`whole`) or a byte at a time

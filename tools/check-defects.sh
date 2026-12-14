@@ -432,6 +432,17 @@ plant h2-partial-headers-not-a-pending-block src/http/h2conn.c testH2conn \
         ? GHTTP_H2_PENDING_HEADER_BLOCK : GHTTP_H2_PENDING_FRAME;' \
   '    out->type = GHTTP_H2_PENDING_FRAME;  // PLANTED: a block only once a frame of it is whole'
 
+# A reset or a refusal the application makes because of the peer is counted
+# with the peer's own resets (CVE-2025-8671).
+plant h2-refusals-not-counted src/http/h2conn.c testH2conn \
+  'H2Refusals.TwoHundredPassInAnIntervalAndTheNextFailsTheConnection_Cve2025_8671' \
+  '  if (r == GHTTP_OK) {
+    r = count_provoked(c);
+  }' \
+  '  if (r == GHTTP_OK) {
+    r = GHTTP_OK;  // PLANTED: not counted
+  }'
+
 # WebSocket (story 3c). The four the spec names, and the rest of the checks that
 # a frame codec is judged by: each is one condition removed or one constant
 # changed, and each is caught by the test written for the rule it breaks.

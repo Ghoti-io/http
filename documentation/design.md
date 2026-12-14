@@ -246,3 +246,19 @@ and the octets of it received.
   one frame that never ends.
 - *The octets of a partial DATA frame are counted,* so that a rate bound on a
   request body sees a slow 16 KiB frame advancing.
+
+## Refusals the application makes (HTTP/2)
+
+**Need.** The rapid-reset limit counts resets. A peer can also make a server
+reset streams, or answer requests it will not serve, by sending requests past
+the server's own bounds or by letting them stall (CVE-2025-8671). Only the
+application knows which of its resets the peer provoked.
+
+**Provided.** `ghttp_h2_conn_refuse_stream()` resets and counts,
+`ghttp_h2_conn_count_refusal()` counts a refusal made some other way, and
+`ghttp_h2_conn_reset_stream()` stays uncounted.
+
+**Decisions.**
+
+- *One count.* The peer's resets, the connection's own and the application's
+  share `max_rst_per_interval`, so no mix of them gets more than the limit.
