@@ -3310,6 +3310,21 @@ TEST(H2HeaderLimits, AFieldOverTheFieldCapStillEndsTheConnection) {
       (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
 }
 
+// ---- What a field value and an authority may be -----------------------------
+
+TEST(H2Server, AControlCharacterInAFieldValueIsMalformed_Section8_2_1) {
+  OpenServer o;
+  uint32_t id = 1;
+  for (const char * bad : {"a\x01" "b", "a\x0b" "b", "a\x1f" "b", "a\x7f" "b"}) {
+    EXPECT_EQ(o.request(id, request_list("GET", "/", {{"x-a", bad}})),
+        (Events{"STREAM_ERROR " + std::to_string(id) + " PROTOCOL_ERROR"}))
+        << id;
+    id += 2;
+  }
+  // HTAB inside a value, and obs-text, are a value's.
+  EXPECT_EQ(o.request(id, request_list("GET", "/", {{"x-a", "a\tb\xe9"}})).size(), 1u);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

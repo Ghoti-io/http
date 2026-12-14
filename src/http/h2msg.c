@@ -38,10 +38,16 @@ static bool is_lower_tchar(unsigned char c) {
   return ghttp_is_tchar(c) && !(c >= 'A' && c <= 'Z');
 }
 
-/** Section 8.2.1: no NUL, LF or CR, and no SP or HTAB at either end. */
+/**
+ * No control character but HTAB (RFC 9110 section 5.5, which lets a recipient
+ * refuse the others as well as the NUL, LF and CR that RFC 9113 section 8.2.1
+ * makes malformed, so that a message means the same in every version), and no
+ * SP or HTAB at either end.
+ */
 static bool value_ok(const char * v, size_t n) {
   for (size_t i = 0; i < n; i++) {
-    if (v[i] == '\0' || v[i] == '\n' || v[i] == '\r') {
+    unsigned char c = (unsigned char)v[i];
+    if ((c < 0x20 && c != '\t') || c == 0x7f) {
       return false;
     }
   }

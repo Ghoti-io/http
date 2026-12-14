@@ -336,6 +336,11 @@ plant h2-unbounded-continuation src/http/h2conn.c testH2conn \
   '  if (++c->hb_frames - 1 > c->limits.max_continuation_frames) {' \
   '  if (++c->hb_frames - 1 > c->limits.max_continuation_frames && 0) {'
 
+plant h2-control-in-value-kept src/http/h2msg.c testH2conn \
+  'H2Server.AControlCharacterInAFieldValueIsMalformed_Section8_2_1' \
+  '    if ((c < 0x20 && c != '"'"'\t'"'"') || c == 0x7f) {' \
+  '    if (c == 0 || c == 10 || c == 13) {'
+
 plant hpack-table-size-not-enforced src/http/hpack.c testHpack \
   'HpackDecoder.AnUpdateAboveTheAdvertisedMaximumIsACompressionError' \
   '      if (v > d->cap) {
