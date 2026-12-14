@@ -341,6 +341,13 @@ plant h2-control-in-value-kept src/http/h2msg.c testH2conn \
   '    if ((c < 0x20 && c != '"'"'\t'"'"') || c == 0x7f) {' \
   '    if (c == 0 || c == 10 || c == 13) {'
 
+plant h2-host-port-not-normalized src/http/h2msg.c testH2conn \
+  'H2Server.AHostIsComparedAfterSchemeBasedNormalization_Section8_3_1' \
+  '  int fallback = default_port(scheme, scheme_len);' \
+  '  int fallback = -1;
+  (void)scheme;
+  (void)scheme_len;'
+
 plant hpack-table-size-not-enforced src/http/hpack.c testHpack \
   'HpackDecoder.AnUpdateAboveTheAdvertisedMaximumIsACompressionError' \
   '      if (v > d->cap) {

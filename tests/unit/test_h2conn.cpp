@@ -3325,6 +3325,44 @@ TEST(H2Server, AControlCharacterInAFieldValueIsMalformed_Section8_2_1) {
   EXPECT_EQ(o.request(id, request_list("GET", "/", {{"x-a", "a\tb\xe9"}})).size(), 1u);
 }
 
+TEST(H2Server, AHostIsComparedAfterSchemeBasedNormalization_Section8_3_1) {
+  struct Row {
+    const char * scheme;
+    const char * authority;
+    const char * host;
+    bool same;
+  };
+  const Row rows[] = {
+      {"https", "example.com", "example.com:443", true},
+      {"https", "example.com:443", "EXAMPLE.com", true},
+      {"http", "example.com", "example.com:80", true},
+      {"HTTPS", "example.com", "example.com:443", true},
+      {"http", "example.com:", "example.com", true},
+      {"http", "example.com:080", "example.com:80", true},
+      {"https", "%65xample%2ecom", "example.com", true},
+      {"https", "a%2fb", "a%2Fb", true},
+      {"https", "[::A]:443", "[::a]", true},
+      {"https", "example.com", "example.com:80", false},
+      {"http", "example.com", "example.com:443", false},
+      {"https", "example.com:8443", "example.com", false},
+      {"https", "example.com", "example.co", false},
+      {"https", "example.co", "example.com", false},
+      // A percent-encoded reserved character is not the character it names.
+      {"https", "a%21b", "a!b", false},
+      {"other", "example.com", "example.com:443", false},
+  };
+  OpenServer o;
+  uint32_t id = 1;
+  for (const Row & row : rows) {
+    auto e = o.request(id, request_list("GET", "/", {{"host", row.host}},
+                               row.authority, row.scheme));
+    ASSERT_EQ(e.size(), 1u) << row.authority << " " << row.host;
+    EXPECT_EQ(e[0].compare(0, 7, "HEADERS") == 0, row.same)
+        << row.scheme << " " << row.authority << " " << row.host << ": " << e[0];
+    id += 2;
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -74,6 +74,77 @@ static bool same_text_ignoring_case(
   return true;
 }
 
+static int hex_value(unsigned char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/**
+ * The next character of a host as normalization compares it (RFC 3986 section
+ * 6.2.2): letters folded, a percent-encoded unreserved character decoded, and
+ * any other percent-encoding kept apart from the character it names.
+ */
+static unsigned host_char(const char * h, size_t n, size_t * at) {
+  unsigned c = (unsigned char)h[*at];
+  size_t used = 1;
+  unsigned encoded = 0;
+  if (c == '%' && n - *at >= 3) {
+    int high = hex_value((unsigned char)h[*at + 1]);
+    int low = hex_value((unsigned char)h[*at + 2]);
+    if (high >= 0 && low >= 0) {
+      c = (unsigned)(high * 16 + low);
+      used = 3;
+      encoded = 1;
+    }
+  }
+  *at += used;
+  unsigned folded = c >= 'A' && c <= 'Z' ? c + 32 : c;
+  bool unreserved = (folded >= 'a' && folded <= 'z') || (c >= '0' && c <= '9')
+      || c == '-' || c == '.' || c == '_' || c == '~';
+  return encoded && !unreserved ? 0x100 | c : folded;
+}
+
+static int default_port(const char * scheme, size_t n) {
+  if (same_text_ignoring_case(scheme, n, "http", 4)) {
+    return 80;
+  }
+  return same_text_ignoring_case(scheme, n, "https", 5) ? 443 : -1;
+}
+
+/**
+ * Whether two authorities name the same entity under @p scheme (RFC 9113
+ * section 8.3.1, by the scheme-based normalization of RFC 3986 section 6.2.3):
+ * the same host, and the same port once an absent one is the scheme's
+ * default. Text that is not an authority is compared as it stands, case aside.
+ */
+static bool same_authority(const char * scheme, size_t scheme_len,
+    const char * a, size_t an, const char * b, size_t bn) {
+  GHTTP_Authority x;
+  GHTTP_Authority y;
+  if (ghttp_authority_parse(a, an, &x) != GHTTP_OK
+      || ghttp_authority_parse(b, bn, &y) != GHTTP_OK) {
+    return same_text_ignoring_case(a, an, b, bn);
+  }
+  int fallback = default_port(scheme, scheme_len);
+  if ((x.has_port ? x.port : fallback) != (y.has_port ? y.port : fallback)
+      || x.host_kind != y.host_kind) {
+    return false;
+  }
+  size_t i = 0;
+  size_t j = 0;
+  while (i < x.host_len && j < y.host_len) {
+    if (host_char(x.host, x.host_len, &i) != host_char(y.host, y.host_len, &j)) {
+      return false;
+    }
+  }
+  return i == x.host_len && j == y.host_len;
+}
+
 /** Section 8.2.2 and RFC 9110 7.6.1. */
 static bool is_connection_specific(const char * name, size_t n) {
   return ghttp_ieq(name, n, "connection") || ghttp_ieq(name, n, "proxy-connection")
@@ -340,8 +411,7 @@ GHTTP_Result ghttp_h2msg_read_request(const GHTTP_Allocator * alloc,
     }
     // No userinfo for http and https (section 8.3.1).
     bool web = (ps.seen & P_SCHEME)
-        && ((ps.scheme_len == 4 && memcmp(ps.scheme, "http", 4) == 0)
-            || (ps.scheme_len == 5 && memcmp(ps.scheme, "https", 5) == 0));
+        && default_port(ps.scheme, ps.scheme_len) >= 0;
     if (web && memchr(ps.authority, '@', ps.authority_len)) {
       return GHTTP_ERR_CORRUPT;
     }
@@ -359,8 +429,8 @@ GHTTP_Result ghttp_h2msg_read_request(const GHTTP_Allocator * alloc,
          at = ghttp_headers_find(list, "host", at + 1)) {
       GHTTP_Field hf;
       ghttp_headers_at(list, at, &hf);
-      if (!same_text_ignoring_case(
-              ps.authority, ps.authority_len, hf.value, hf.value_len)) {
+      if (!same_authority(ps.scheme, ps.scheme_len, ps.authority,
+              ps.authority_len, hf.value, hf.value_len)) {
         return GHTTP_ERR_CORRUPT;
       }
     }
@@ -632,7 +702,8 @@ GHTTP_Result ghttp_h2msg_build_request(const GHTTP_Allocator * alloc,
     if (ghttp_headers_find(h, "host", host_idx + 1) != GHTTP_HEADERS_NPOS) {
       r = GHTTP_ERR_INVALID;  // a second Host would travel beside :authority
     } else if (authority
-        && !same_text_ignoring_case(authority, authority_len, hf.value, hf.value_len)) {
+        && !same_authority(sch, sch_len, authority, authority_len, hf.value,
+            hf.value_len)) {
       r = GHTTP_ERR_INVALID;  // Host and the target's authority disagree
     } else if (!authority) {
       authority = hf.value;
