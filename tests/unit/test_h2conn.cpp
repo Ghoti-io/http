@@ -3363,6 +3363,42 @@ TEST(H2Server, AHostIsComparedAfterSchemeBasedNormalization_Section8_3_1) {
   }
 }
 
+// ---- PRIORITY_UPDATE --------------------------------------------------------
+
+std::string priority_update(uint32_t on, uint32_t prioritized) {
+  return frame(GHTTP_H2_PRIORITY_UPDATE, 0, on, u32(prioritized) + "u=1");
+}
+
+TEST(H2Priority, APriorityUpdateThatBreaksNoRuleChangesNothing_Rfc9218_7_1) {
+  OpenServer o;
+  EXPECT_EQ(o.feed(priority_update(0, 1) + priority_update(0, 7)), Events{});
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  EXPECT_EQ(o.request(1, request_list("GET", "/")).size(), 1u);
+}
+
+TEST(H2Priority, APriorityUpdateThatBreaksARuleEndsTheConnection_Rfc9218_7_1) {
+  const struct {
+    std::string bytes;
+    uint32_t code;
+  } rows[] = {
+      {priority_update(1, 1), GHTTP_H2_PROTOCOL_ERROR},
+      {priority_update(0, 0), GHTTP_H2_PROTOCOL_ERROR},
+      {priority_update(0, 2), GHTTP_H2_PROTOCOL_ERROR},
+      {frame(GHTTP_H2_PRIORITY_UPDATE, 0, 0, "abc"), GHTTP_H2_FRAME_SIZE_ERROR},
+  };
+  for (const auto & row : rows) {
+    OpenServer o;
+    o.feed(row.bytes);
+    EXPECT_NE(o.s.result, GHTTP_OK) << h2hex(row.bytes);
+    EXPECT_EQ(goaway_code(o.wrote()), static_cast<int>(row.code)) << h2hex(row.bytes);
+  }
+  // A server never sends one.
+  Side c(GHTTP_H2_CLIENT);
+  c.feed(settings({}) + priority_update(0, 1));
+  EXPECT_NE(c.result, GHTTP_OK);
+  EXPECT_EQ(goaway_code(parse_frames(c.out, true)), static_cast<int>(GHTTP_H2_PROTOCOL_ERROR));
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

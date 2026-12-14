@@ -41,7 +41,9 @@
  * The priority scheme of RFC 7540 is ignored, and a server says so in its
  * first SETTINGS with SETTINGS_NO_RFC7540_PRIORITIES = 1 (RFC 9218 section
  * 2.1). A value other than 0 or 1 from either peer is a connection error
- * PROTOCOL_ERROR.
+ * PROTOCOL_ERROR. The priorities of RFC 9218 are not acted on; a
+ * PRIORITY_UPDATE frame that breaks a rule of its section 7.1 is a connection
+ * error, and any other is treated as a frame of an unknown type.
  *
  * Only the prior-knowledge start (RFC 9113 section 3.3) exists: the client
  * connection preface "PRI * HTTP/2.0", then SETTINGS. The `Upgrade: h2c` path

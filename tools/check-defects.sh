@@ -348,6 +348,12 @@ plant h2-host-port-not-normalized src/http/h2msg.c testH2conn \
   (void)scheme;
   (void)scheme_len;'
 
+plant h2-priority-update-unchecked src/http/h2conn.c testH2conn \
+  'H2Priority.APriorityUpdateThatBreaksARuleEndsTheConnection_Rfc9218_7_1' \
+  '        GHTTP_Result checked = check_priority_update(c, &f);' \
+  '        GHTTP_Result checked = GHTTP_OK;
+        (void)check_priority_update;'
+
 plant hpack-table-size-not-enforced src/http/hpack.c testHpack \
   'HpackDecoder.AnUpdateAboveTheAdvertisedMaximumIsACompressionError' \
   '      if (v > d->cap) {

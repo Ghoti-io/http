@@ -75,6 +75,13 @@ typedef enum GHTTP_H2FrameType {
   GHTTP_H2_CONTINUATION = 0x9
 } GHTTP_H2FrameType;
 
+/**
+ * The PRIORITY_UPDATE frame of RFC 9218 section 7.1, an extension: parsed as
+ * a frame of an unknown type is, and held to the rules of that section by the
+ * connection.
+ */
+#define GHTTP_H2_PRIORITY_UPDATE 0x10u
+
 #define GHTTP_H2_FLAG_END_STREAM 0x01u
 #define GHTTP_H2_FLAG_ACK 0x01u
 #define GHTTP_H2_FLAG_END_HEADERS 0x04u

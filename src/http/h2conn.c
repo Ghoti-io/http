@@ -1340,6 +1340,35 @@ static GHTTP_Result on_goaway(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   return GHTTP_OK;
 }
 
+/**
+ * PRIORITY_UPDATE (RFC 9218 section 7.1): what makes one a connection error.
+ * The priority it carries is not acted on; a frame that breaks no rule is then
+ * treated as any frame of a type this connection does not know.
+ */
+static GHTTP_Result check_priority_update(
+    GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
+  if (c->role == GHTTP_H2_CLIENT) {
+    return proto(c, "a server sent PRIORITY_UPDATE");
+  }
+  if (f->header.stream_id != 0) {
+    return proto(c, "PRIORITY_UPDATE on a stream");
+  }
+  if (f->data_len < 4) {
+    return conn_fail(c, GHTTP_H2_FRAME_SIZE_ERROR,
+        "PRIORITY_UPDATE too short to name a stream", GHTTP_ERR_CORRUPT);
+  }
+  uint32_t id = (((uint32_t)f->data[0] << 24) | ((uint32_t)f->data[1] << 16)
+      | ((uint32_t)f->data[2] << 8) | (uint32_t)f->data[3]) & 0x7fffffffu;
+  if (id == 0) {
+    return proto(c, "PRIORITY_UPDATE names stream 0");
+  }
+  if ((id & 1u) == 0) {
+    // An even identifier is a push stream, and none has ever been promised.
+    return proto(c, "PRIORITY_UPDATE names an idle push stream");
+  }
+  return GHTTP_OK;
+}
+
 static GHTTP_Result on_unknown(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   if (++c->n_extension > c->limits.max_extension_per_interval) {
     return calm(c, "too many frames of unknown types");
@@ -1429,6 +1458,12 @@ static GHTTP_Result process_frame(GHTTP_H2Conn * c) {
     case GHTTP_H2_CONTINUATION:
       return on_continuation(c, &f);
     default:
+      if (f.header.type == GHTTP_H2_PRIORITY_UPDATE) {
+        GHTTP_Result checked = check_priority_update(c, &f);
+        if (checked != GHTTP_OK) {
+          return checked;
+        }
+      }
       return on_unknown(c, &f);
   }
 }
