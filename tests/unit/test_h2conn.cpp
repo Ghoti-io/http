@@ -2963,6 +2963,36 @@ TEST(H2Refusals, ARefusalThatIsNotAResetCountsTheSameAndTheIntervalRenews) {
   for (int i = 0; i < 3; i++) EXPECT_EQ(ghttp_h2_conn_count_refusal(p.s.c), GHTTP_OK) << i;
 }
 
+// A connection that has failed counts nothing more, and says what failed it.
+TEST(H2Refusals, AFailedConnectionCountsNoMore) {
+  OpenServer o(limits());
+  // A DATA frame on stream 0 (RFC 9113 section 6.1).
+  o.feed(std::string("\x00\x00\x01\x00\x00\x00\x00\x00\x00x", 10));
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_ERR_CORRUPT);
+}
+
+// A refusal writes a frame, so it answers to the output bound as any answer to
+// the peer does.
+TEST(H2Refusals, RefusalsNeverDrainedPastTheOutputBoundFailTheConnection) {
+  GHTTP_H2Limits l = limits();
+  l.max_buffered_bytes = l.max_frame_size + GHTTP_H2_FRAME_HEADER_SIZE;
+  l.max_rst_per_interval = 100000;
+  l.max_concurrent_streams = 2000;
+  l.max_streams = 2000;
+  OpenServer o(l);
+  // The requests first, while nothing waits to be written: a codec that holds
+  // that much reads no more, and a refusal writes past it.
+  for (uint32_t id = 1; id < 3000; id += 2) {
+    ASSERT_EQ(o.request(id).size(), 1u) << id;
+  }
+  GHTTP_Result r = GHTTP_OK;
+  for (uint32_t id = 1; r == GHTTP_OK && id < 3000; id += 2) {
+    r = ghttp_h2_conn_refuse_stream(o.s.c, id, GHTTP_H2_REFUSED_STREAM);
+  }
+  EXPECT_EQ(r, GHTTP_ERR_LIMIT);
+  EXPECT_LE(ghttp_h2_conn_output_size(o.s.c), l.max_buffered_bytes + 64u);
+}
+
 TEST(H2Refusals, AResetThatCannotBeSentCountsNothingAndArgumentsAreChecked) {
   GHTTP_H2Limits l = limits();
   l.max_rst_per_interval = 1;

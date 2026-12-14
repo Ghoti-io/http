@@ -551,6 +551,9 @@ TEST(HpackLimits, TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2) {
   GHTTP_HpackLimits lim;
   ghttp_hpack_limits_default(&lim);
   // ":method: GET" costs 7 + 3 + 32 = 42.
+  lim.max_header_list_bytes = 42;
+  Dec one(4096, &lim);
+  EXPECT_EQ(one.decode(unhex("82")), GHTTP_OK) << "a field of exactly the limit";
   lim.max_header_list_bytes = 84;
   Dec ok(4096, &lim);
   EXPECT_EQ(ok.decode(unhex("8282")), GHTTP_OK);

@@ -354,6 +354,32 @@ plant h2-priority-update-unchecked src/http/h2conn.c testH2conn \
   '        GHTTP_Result checked = GHTTP_OK;
         (void)check_priority_update;'
 
+plant h2-failed-connection-counts src/http/h2conn.c testH2conn \
+  'H2Refusals.AFailedConnectionCountsNoMore' \
+  '  if (c->failed != GHTTP_OK) {
+    return c->failed;
+  }
+  return count_provoked(c);' \
+  '  return count_provoked(c);'
+
+plant h2-refusals-past-the-output-bound src/http/h2conn.c testH2conn \
+  'H2Refusals.RefusalsNeverDrainedPastTheOutputBoundFailTheConnection' \
+  '  return r == GHTTP_OK ? check_output(c) : r;
+}
+
+GHTTP_Result ghttp_h2_conn_count_refusal' \
+  '  return r;
+}
+
+GHTTP_Result ghttp_h2_conn_count_refusal'
+
+plant hpack-list-limit-exclusive src/http/hpack.c testHpack \
+  'HpackLimits.TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2' \
+  'cost > d->limits.max_header_list_bytes
+          || list_bytes' \
+  'cost >= d->limits.max_header_list_bytes
+          || list_bytes'
+
 plant h2-stream-table-unordered src/http/h2conn.c testH2conn \
   'H2Streams.AStreamIsFoundAfterOthersHaveClosedAroundIt' \
   '    c->nstreams--;
