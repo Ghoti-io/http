@@ -30,7 +30,8 @@ refused with `GHTTP_ERR_CORRUPT` for:
 - a bare LF or CR, a NUL, or any other control character;
 - whitespace before a field's colon, and obsolete line folding;
 - a malformed chunk-size line, or chunk data not followed by CRLF;
-- an HTTP/1.1 request without exactly one `Host`.
+- an HTTP/1.1 request without exactly one `Host`, or any request with two or
+  with a value that is not a host and optional port.
 
 Every unbounded quantity (head size, line length, field count, body size, chunk
 size, trailer size and count) is capped by `GHTTP_Limits`. Exceeding a cap is
@@ -184,7 +185,7 @@ chunked body. The writer checks heads with the parser's own head predicates
 (`GHTTP_ERR_INVALID`): no CR, LF, NUL or other control character in a value, a
 token method and field names, a legal target for the method, a Content-Length
 that does not conflict with a Transfer-Encoding, an HTTP/1.1 request with
-exactly one Host. It does not consult `GHTTP_Limits`, does not check that the
+exactly one Host, and a Host value that is an authority. It does not consult `GHTTP_Limits`, does not check that the
 body you append matches the framing headers, and does not apply the bodyless
 status rules. The objects it writes are
 the objects the parser returns, so a message can be parsed, edited and written

@@ -35,6 +35,7 @@ method-unknown	llhttp	clean/*	ref-strict	llhttp accepts only its closed list of 
 te-empty	llhttp	error/*	ref-lenient	an empty Transfer-Encoding is not a list of at least one coding (RFC 9112 section 6.1)
 te-http10	*	error/*	policy	Transfer-Encoding in an HTTP/1.0 message is refused (section 6.1)
 cl-max	llhttp	error/incomplete	ref-limit	a Content-Length over this library's max_body_bytes is refused at the head
+host-space|host-userinfo|seed:host-with-a*	*	error/*	ref-lenient	a Host value that is not uri-host [":" port] is refused (RFC 9112 section 3.2, for any request with an invalid value)
 host-missing	*	error/*	policy	an HTTP/1.1 request without exactly one Host is refused (section 3.2)
 host-dup	*	error/*	policy	an HTTP/1.1 request without exactly one Host is refused (section 3.2)
 host-dup-same	*	error/*	policy	an HTTP/1.1 request without exactly one Host is refused (section 3.2)

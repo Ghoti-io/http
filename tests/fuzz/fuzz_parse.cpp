@@ -20,6 +20,36 @@
 
 #include "fuzz_common.h"
 
+namespace {
+
+/* The authority parser over the same bytes: what it accepts lies inside the
+ * input, and printing its parts back gives an authority of the same parts. */
+void check_authority(const char * text, size_t n) {
+  GHTTP_Authority a{};
+  if (ghttp_authority_parse(text, n, &a) != GHTTP_OK) {
+    return;
+  }
+  REQUIRE(a.host >= text && a.host_len <= n && a.host + a.host_len <= text + n,
+      "authority host outside the input");
+  REQUIRE(a.has_port || a.port == 0, "authority port without a port");
+  bool bracketed = a.host_kind == GHTTP_HOST_IPV6
+      || a.host_kind == GHTTP_HOST_IPVFUTURE;
+  std::string again = bracketed ? "[" + std::string(a.host, a.host_len) + "]"
+                                : std::string(a.host, a.host_len);
+  if (a.has_port) {
+    again += ":" + std::to_string(a.port);
+  }
+  GHTTP_Authority b{};
+  REQUIRE(ghttp_authority_parse(again.data(), again.size(), &b) == GHTTP_OK,
+      "authority does not read back");
+  REQUIRE(b.host_kind == a.host_kind && b.host_len == a.host_len
+          && memcmp(b.host, a.host, a.host_len) == 0
+          && b.has_port == a.has_port && b.port == a.port,
+      "authority reads back differently");
+}
+
+}  // namespace
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   if (size < 2) {
     return 0;
@@ -27,6 +57,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   uint8_t options = data[0];
   uint8_t split_seed = data[1];
   std::string input(reinterpret_cast<const char *>(data + 2), size - 2);
+  check_authority(input.data(), input.size());
   GHTTP_ParserKind kind =
       (options & 1) ? GHTTP_PARSE_RESPONSE : GHTTP_PARSE_REQUEST;
   GHTTP_Limits limits = fuzz::limits_for(static_cast<uint8_t>(options >> 1));

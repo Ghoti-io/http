@@ -1015,6 +1015,52 @@ replay_plant h2-closed-stream-keeps-its-held-connection-credit src/http/h2conn.c
       }' \
   '      (void)held;'
 
+# The authority grammar and the Host rule built on it (RFC 3986 section 3.2,
+# RFC 9112 section 3.2).
+plant host-syntax-unchecked src/http/util.c testAuthority \
+  'HostField.ARequestWithAnInvalidHostIsRefusedInBothVersions_Rfc9112_3_2' \
+  '    if (ghttp_authority_parse(host.value, host.value_len, &authority)
+        != GHTTP_OK) {' \
+  '    if (0 && ghttp_authority_parse(host.value, host.value_len, &authority)
+        != GHTTP_OK) {'
+
+plant host-twice-accepted-in-http10 src/http/util.c testAuthority \
+  'HostField.TwoHostsAreRefusedInHttp10AsInHttp11_Rfc9112_3_2' \
+  '    if (ghttp_headers_find(h, "host", first + 1) != GHTTP_HEADERS_NPOS) {' \
+  '    if (minor == 1 && ghttp_headers_find(h, "host", first + 1) != GHTTP_HEADERS_NPOS) {'
+
+plant authority-two-elisions src/http/authority.c testAuthority \
+  'Authority.RefusesWhatTheGrammarDoesNot' \
+  '      if (elided) {
+        return false;
+      }' \
+  '      if (elided && 0) {
+        return false;
+      }'
+
+plant authority-port-unbounded src/http/authority.c testAuthority \
+  'Authority.RefusesWhatTheGrammarDoesNot' \
+  '      if (port > UINT16_MAX) {' \
+  '      if (port > UINT32_MAX / 100) {'
+
+plant authority-brackets-kept src/http/authority.c testAuthority \
+  'Authority.EveryHostFormOfRfc3986Section3_2_2' \
+  '    a.host = text + 1;' \
+  '    a.host = text;'
+
+plant authority-leading-zero-is-ipv4 src/http/authority.c testAuthority \
+  'Authority.EveryHostFormOfRfc3986Section3_2_2' \
+  '    if (digits == 0 || value > 255 || (digits > 1 && s[i - digits] == '"'"'0'"'"')) {' \
+  '    if (digits == 0 || value > 255) {'
+
+replay_plant authority-host-length-past-the-text src/http/authority.c parse \
+  'authority does not read back' \
+  '  *out = a;
+  return GHTTP_OK;' \
+  '  a.host_len++;
+  *out = a;
+  return GHTTP_OK;'
+
 # The generated HPACK tables are checked against the RFC by a gate of their
 # own, not by a unit test: plant a changed Huffman code in a copy and require
 # that gate to fail (and to pass on the copy before it).

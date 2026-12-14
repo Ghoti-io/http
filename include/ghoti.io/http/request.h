@@ -34,7 +34,9 @@
 #include <ghoti.io/http/core.h>
 #include <ghoti.io/http/headers.h>
 #include <ghoti.io/http/macros.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -170,6 +172,44 @@ GHTTP_API GHTTP_Result ghttp_request_target_form(
 GHTTP_API GHTTP_Result ghttp_request_target_split(const GHTTP_Request * request,
     const char ** path, size_t * path_len, const char ** query,
     size_t * query_len);
+
+/** @brief What kind of host an authority names (RFC 3986 section 3.2.2). */
+typedef enum {
+  GHTTP_HOST_REG_NAME,  ///< A registered name; it may be empty.
+  GHTTP_HOST_IPV4,      ///< A dotted-decimal IPv4 address.
+  GHTTP_HOST_IPV6,      ///< An IPv6 address, written in brackets.
+  GHTTP_HOST_IPVFUTURE  ///< The bracketed "v..." form for a future address.
+} GHTTP_HostKind;
+
+/** @brief An authority split into its host and port. */
+typedef struct GHTTP_Authority {
+  GHTTP_HostKind host_kind;  ///< What @p host holds.
+  const char * host;         ///< Into the text parsed, without any brackets; not NUL-terminated.
+  size_t host_len;           ///< Its length, 0 only for an empty name.
+  bool has_port;             ///< A port with at least one digit was written.
+  uint16_t port;             ///< The port; 0 when @p has_port is false.
+} GHTTP_Authority;
+
+/**
+ * @brief Parse `uri-host [ ":" port ]`: the value of a Host field, or an
+ *   authority without userinfo (RFC 9110 sections 4.2.4 and 7.2).
+ *
+ * The grammar is RFC 3986 section 3.2 exactly: an `IP-literal` in brackets
+ * (IPv6address or IPvFuture, without a zone identifier), an IPv4address, or a
+ * reg-name, then an optional colon and digits. Percent-encoded octets are
+ * checked and not decoded. An empty text is the empty reg-name. A colon with
+ * no digits is no port (RFC 9110 section 4.2.3). A port above 65535 names no
+ * port and is refused. Nothing is trimmed: the text must be the value itself.
+ *
+ * @param text The bytes, which need not be NUL-terminated; NULL only with
+ *   @p length 0.
+ * @param length Their number.
+ * @param[out] out Receives the parts, written only on success.
+ * @return GHTTP_OK, GHTTP_ERR_CORRUPT when the text is not an authority,
+ *   GHTTP_ERR_INVALID for a NULL argument.
+ */
+GHTTP_API GHTTP_Result ghttp_authority_parse(
+    const char * text, size_t length, GHTTP_Authority * out);
 
 #ifdef __cplusplus
 }

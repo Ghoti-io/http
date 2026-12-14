@@ -231,6 +231,7 @@
 #define ghttp_request_target GHOTIIO_HTTP(ghttp_request_target)
 #define ghttp_request_target_form GHOTIIO_HTTP(ghttp_request_target_form)
 #define ghttp_request_target_split GHOTIIO_HTTP(ghttp_request_target_split)
+#define ghttp_authority_parse GHOTIIO_HTTP(ghttp_authority_parse)
 #define ghttp_request_version GHOTIIO_HTTP(ghttp_request_version)
 #define ghttp_response_create GHOTIIO_HTTP(ghttp_response_create)
 #define ghttp_response_destroy GHOTIIO_HTTP(ghttp_response_destroy)

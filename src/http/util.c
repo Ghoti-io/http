@@ -432,13 +432,27 @@ GHTTP_Result ghttp_request_validate(const GHTTP_Request * request) {
     return GHTTP_ERR_CORRUPT;
   }
   const GHTTP_Headers * h = ghttp_request_headers_const(request);
-  if (minor == 1) {
-    // RFC 9112 section 3.2: a server MUST refuse an HTTP/1.1 request with no
-    // Host or with more than one. Two Hosts is how two parties are made to
-    // disagree about which origin a request was for.
-    size_t first = ghttp_headers_find(h, "host", 0);
-    if (first == GHTTP_HEADERS_NPOS
-        || ghttp_headers_find(h, "host", first + 1) != GHTTP_HEADERS_NPOS) {
+  // RFC 9112 section 3.2: a server MUST refuse an HTTP/1.1 request with no
+  // Host, and any request with more than one or with an invalid value. Two
+  // Hosts is how two parties are made to disagree about which origin a request
+  // was for, and a value that is no authority is how one is made to read it
+  // differently.
+  size_t first = ghttp_headers_find(h, "host", 0);
+  if (first == GHTTP_HEADERS_NPOS) {
+    if (minor == 1) {
+      return GHTTP_ERR_CORRUPT;
+    }
+  } else {
+    GHTTP_Field host;
+    GHTTP_Authority authority;
+    if (ghttp_headers_find(h, "host", first + 1) != GHTTP_HEADERS_NPOS) {
+      return GHTTP_ERR_CORRUPT;
+    }
+    if (ghttp_headers_at(h, first, &host) != GHTTP_OK) {
+      return GHTTP_ERR_INTERNAL;
+    }
+    if (ghttp_authority_parse(host.value, host.value_len, &authority)
+        != GHTTP_OK) {
       return GHTTP_ERR_CORRUPT;
     }
   }

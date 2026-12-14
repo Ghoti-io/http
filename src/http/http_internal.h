@@ -118,7 +118,8 @@ GHTTP_Result ghttp_target_classify(const char * method, const char * target,
 /**
  * Whether a request head is one the parser accepts: a token method, a target
  * of a form its method allows, HTTP/1.0 or 1.1, exactly one Host in a 1.1
- * request, unambiguous framing.
+ * request and never more than one, a Host value that is an authority, and
+ * unambiguous framing.
  */
 GHTTP_Result ghttp_request_validate(const GHTTP_Request * request);
 
