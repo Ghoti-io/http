@@ -72,8 +72,27 @@ printf 'check-defects: control passes\n'
 # Only the executable that holds the test written for the defect is run: `make
 # test` stops at the first executable that fails, so a defect that breaks an
 # earlier one as well would otherwise never reach the test named for it.
+#
+# An <expected failing test> of the form `Suite.Test @ tag` names one assertion:
+# the run must print `[check: tag]`, which the test's assertion carries in its
+# message and which appears exactly once in the tests, so that a plant caught
+# by a precondition, or by another assertion of the same test, is not counted.
 plant() {
   name=$1 file=$2 exe=$3 expect=$4 old=$5 new=$6
+  pattern="FAILED.*$expect"
+  case $expect in
+    *" @ "*)
+      tag="[check: ${expect#* @ }]"
+      uses=$(cat "$ROOT"/tests/*.h "$ROOT"/tests/unit/*.cpp | grep -F -c -- "$tag")
+      if [ "$uses" -ne 1 ]; then
+        printf 'check-defects: %s: %s is in the tests %s times, not once, so a match would not name one assertion\n' \
+          "$name" "$tag" "$uses" >&2
+        fail=1
+        return
+      fi
+      pattern="\[check: ${expect#* @ }\]"
+      ;;
+  esac
   dir="$SCRATCH/$name"
   cp -a "$SCRATCH/control" "$dir"
   python3 - "$dir/$file" "$old" "$new" <<'PY'
@@ -108,7 +127,7 @@ PY
       TEST_EXECUTABLES="$BUILD_DIR/apps/$exe" $MARGS ) > "$dir.log" 2>&1; then
     printf '\033[0;31mcheck-defects: %s: the tests PASSED with the defect planted\033[0m\n' "$name" >&2
     fail=1
-  elif grep -q "FAILED.*$expect" "$dir.log"; then
+  elif grep -q -- "$pattern" "$dir.log"; then
     printf 'check-defects: %s: caught by %s\n' "$name" "$expect"
   else
     printf '\033[0;31mcheck-defects: %s: the run failed, but not in %s - read %s\033[0m\n' \
@@ -596,7 +615,7 @@ plant ws-control-flood-unbounded src/http/ws_conn.c testWs_conn \
   '    if (++c->ctl_count > c->limits.max_control_per_interval && 0) {'
 
 plant ws-alloc-by-header src/http/ws_conn.c testWs_memory \
-  'WsMemory.AHeaderThatDeclaresALotHoldsNothingNearIt' \
+  'WsMemory.AHeaderThatDeclaresALotHoldsNothingNearIt @ ws-alloc-by-header' \
   '  c->msg_frames++;
   if (c->msg_compressed) {' \
   '  c->msg_frames++;
@@ -610,28 +629,28 @@ plant ws-alloc-by-header src/http/ws_conn.c testWs_memory \
   if (c->msg_compressed) {'
 
 plant ws-message-storage-kept src/http/ws_conn.c testWs_memory \
-  'WsMemory.ADeliveredMessagesStorageIsGivenBackWhenTheNextFeedBegins' \
+  'WsMemory.ADeliveredMessagesStorageIsGivenBackWhenTheNextFeedBegins @ ws-message-storage-kept' \
   '    ghttp_buffer_trim(c->msg, IDLE_KEEP);' \
   '    // PLANTED: the delivered message keeps its storage'
 
 plant ws-output-storage-kept src/http/ws_conn.c testWs_memory \
-  'WsMemory.TheOutputQueueGivesBackWhatALargeSendNeededOnceItIsWritten' \
+  'WsMemory.TheOutputQueueGivesBackWhatALargeSendNeededOnceItIsWritten @ ws-output-storage-kept' \
   '    ghttp_buffer_trim(c->out, IDLE_KEEP);' \
   '    // PLANTED: the output queue keeps its storage'
 
 plant ws-staging-storage-kept src/http/ws_conn.c testWs_memory \
-  'WsMemory.TheCompressorsStagingStorageIsGivenBackAfterALargeSend' \
+  'WsMemory.TheCompressorsStagingStorageIsGivenBackAfterALargeSend @ ws-staging-storage-kept' \
   '  ghttp_buffer_trim(c->scratch, IDLE_KEEP);' \
   '  // PLANTED: the staging buffer keeps its storage'
 
 plant ws-in-frame-header src/http/ws_conn.c testWs_conn \
-  'WsConnInFrame.IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut' \
+  'WsConnInFrame.IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut @ ws-in-frame-header' \
   '  return c->hdr_have > 0
       || (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);' \
   '  return (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);'
 
 plant ws-in-frame-after-failure src/http/ws_conn.c testWs_conn \
-  'WsConnInFrame.IsFalseOnceTheConnectionHasFailedAndForANullConnection' \
+  'WsConnInFrame.IsFalseOnceTheConnectionHasFailedAndForANullConnection @ ws-in-frame-after-failure' \
   '  if (!c || c->failed != GHTTP_OK) {
     return 0;
   }
@@ -642,7 +661,7 @@ plant ws-in-frame-after-failure src/http/ws_conn.c testWs_conn \
   // A header is read an octet'
 
 plant ws-deflate-kept src/http/ws_deflate.c testWs_memory \
-  'WsMemoryDeflate.AConnectionThatAgreedNoContextTakeoverHoldsNoCompressionStateBetweenMessages' \
+  'WsMemoryDeflate.AConnectionThatAgreedNoContextTakeoverHoldsNoCompressionStateBetweenMessages @ ws-deflate-kept' \
   '    gcomp_encoder_destroy(d->enc);
     d->enc = NULL;
   }
@@ -653,7 +672,7 @@ plant ws-deflate-kept src/http/ws_deflate.c testWs_memory \
   return GHTTP_OK;'
 
 plant ws-inflate-state-kept src/http/ws_deflate.c testWs_memory \
-  'WsMemoryDeflate.EachDirectionIsFreedByItsOwnAgreement' \
+  'WsMemoryDeflate.EachDirectionIsFreedByItsOwnAgreement @ ws-inflate-state-kept' \
   '    gcomp_decoder_destroy(d->dec);
     d->dec = NULL;
     return GHTTP_OK;' \
@@ -661,49 +680,49 @@ plant ws-inflate-state-kept src/http/ws_deflate.c testWs_memory \
 
 # Streaming delivery.
 plant ws-part-splits-codepoint src/http/ws_conn.c testWs_stream \
-  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt' \
+  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt @ ws-part-splits-codepoint' \
   '    while (k > 0 && (d[k] & 0xC0) == 0x80) {' \
   '    while (k > 0 && 0) {'
 
 plant ws-part-larger-than-asked src/http/ws_conn.c testWs_stream \
-  'WsStream.EveryPartButTheLastIsNonemptyAndNoneIsLargerThanAsked' \
+  'WsStream.EveryPartButTheLastIsNonemptyAndNoneIsLargerThanAsked @ ws-part-larger-than-asked' \
   '  ev->data_len = k;
   ev->more = 1;' \
   '  ev->data_len = k + 1;
   ev->more = 1;'
 
 plant ws-stream-total-from-buffer src/http/ws_conn.c testWs_stream \
-  'WsStream.TheMessageLimitIsTheWholeMessagesAndNotAParts' \
+  'WsStream.TheMessageLimitIsTheWholeMessagesAndNotAParts @ ws-stream-total-from-buffer' \
   '    uint64_t have = c->in_message ? c->msg_total : 0;' \
   '    uint64_t have = c->in_message ? ghttp_buffer_size(c->msg) : 0;'
 
 plant ws-stream-compressed-unbounded src/http/ws_conn.c testWs_stream \
-  'WsStream.ACompressedMessageThatInflatesHugelyIsHeldAPartAtATime' \
+  'WsStream.ACompressedMessageThatInflatesHugelyIsHeldAPartAtATime @ ws-stream-compressed-unbounded' \
   'c->stream_n ? (uint64_t)c->stream_n + 1 : 0,' \
   '0,'
 
 plant ws-stream-pending-end-lost src/http/ws_conn.c testWs_stream \
-  'WsStream.AFrameThatEndsExactlyWhereAPartDoesIsStillEnded' \
+  'WsStream.AFrameThatEndsExactlyWhereAPartDoesIsStillEnded @ ws-stream-pending-end-lost' \
   '  while (i < len || (c->in_state == IN_PAYLOAD && c->payload_done == c->fh.payload_len)) {' \
   '  while (i < len) {'
 
 plant ws-stream-lent-clears-all src/http/ws_conn.c testWs_stream \
-  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt' \
+  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt @ ws-stream-lent-clears-all' \
   '    ghttp_buffer_erase(c->msg, 0, c->lent_len);' \
   '    ghttp_buffer_clear(c->msg);'
 
 plant ws-stream-midmessage-allowed src/http/ws_conn.c testWs_stream \
-  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage' \
+  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage @ ws-stream-midmessage-allowed' \
   'part_bytes > SIZE_MAX / 2 || c->in_message) {' \
   'part_bytes > SIZE_MAX / 2) {'
 
 plant ws-stream-small-size-allowed src/http/ws_conn.c testWs_stream \
-  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage' \
+  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage @ ws-stream-small-size-allowed' \
   '(part_bytes != 0 && part_bytes < 4)' \
   '(0)'
 
 plant ws-stream-fragments-every-part src/http/ws_conn.c testWs_stream \
-  'WsStream.TheFramesAMessageArrivedInAreCountedOnTheLastPartOnly' \
+  'WsStream.TheFramesAMessageArrivedInAreCountedOnTheLastPartOnly @ ws-stream-fragments-every-part' \
   '  ev->more = 1;
   ev->compressed' \
   '  ev->more = 1;
@@ -711,14 +730,14 @@ plant ws-stream-fragments-every-part src/http/ws_conn.c testWs_stream \
   ev->compressed'
 
 plant ws-stream-input-recounted src/http/ws_deflate.c testWs_stream \
-  'WsStream.TheExpansionRatioIsTheSameWhenStreamingAsWhole' \
+  'WsStream.TheExpansionRatioIsTheSameWhenStreamingAsWhole @ ws-stream-input-recounted' \
   '  if (!d->resuming) {
     d->in_total += n;' \
   '  if (1) {
     d->in_total += n;'
 
 plant ws-stream-in-frame-at-end src/http/ws_conn.c testWs_stream \
-  'WsStream.TheCodecIsInAFrameUntilItsLastOctetHasBeenTaken' \
+  'WsStream.TheCodecIsInAFrameUntilItsLastOctetHasBeenTaken @ ws-stream-in-frame-at-end' \
   '      || (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);' \
   '      || c->in_state == IN_PAYLOAD;'
 
@@ -835,6 +854,53 @@ plant ws-pongs-not-coalesced src/http/ws_conn.c testWs_conn \
           ghttp_buffer_erase' \
   '        if (c->pong_pending && 0) {
           ghttp_buffer_erase'
+
+plant ws-no-pong-after-own-close src/http/ws_conn.c testWs_conn \
+  'WsConn.APingAfterThisEndsOwnCloseIsStillAnsweredUntilTheCloseIsReceived_Rfc6455_5_5_2 @ ws-no-pong-after-own-close' \
+  '      if (!c->close_received) {
+        uint8_t key[4];' \
+  '      if (!c->close_sent) {
+        uint8_t key[4];'
+
+plant ws-close-not-forced src/http/ws_conn.c testWs_conn \
+  'WsConn.ACloseIsQueuedWhateverTheQueueHolds_Rfc6455_5_5_1 @ ws-close-not-forced' \
+  '  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);
+  if (r == GHTTP_OK) {
+    c->close_sent = true;' \
+  '  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, false);
+  if (r == GHTTP_OK) {
+    c->close_sent = true;'
+
+plant ws-426-no-upgrade src/http/ws_handshake.c testWs_handshake \
+  'WsServerHandshake.EachWayARequestCanBeWrongIsRefusedWithItsStatus @ ws-426-no-upgrade' \
+  '  if (r == GHTTP_OK && !h2 && mismatch) {
+    r = ghttp_headers_add(h, "Upgrade", "websocket");' \
+  '  if (r == GHTTP_OK && !h2 && mismatch && 0) {
+    r = ghttp_headers_add(h, "Upgrade", "websocket");'
+
+plant ws-h2-version-header src/http/ws_handshake.c testWs_h2 \
+  'WsH2Handshake.EachWayARequestCanBeWrongIsRefusedWithItsStatus @ ws-h2-version-header' \
+  '  if (r == GHTTP_OK && mismatch) {
+    r = ghttp_headers_add(h, "Sec-WebSocket-Version", "13");' \
+  '  if (r == GHTTP_OK && mismatch && !h2) {
+    r = ghttp_headers_add(h, "Sec-WebSocket-Version", "13");'
+
+plant ws-h2-key-refused src/http/ws_handshake.c testWs_h2 \
+  'WsH2Handshake.ASecWebSocketKeyOverHttp2IsIgnoredAndNotAnswered_Rfc8441_5 @ ws-h2-key-refused' \
+  '    // value is sent.
+' \
+  '    // value is sent.
+    if (count_fields(h, "sec-websocket-key") != 0) {
+      return refuse(response, result, 400, "Bad Request", "key");
+    }
+'
+
+plant ws-subprotocol-server-order src/http/ws_handshake.c testWs_handshake \
+  'WsServerHandshake.TheRfcExampleIsAcceptedWithTheRfcExampleAnswer @ ws-subprotocol-server-order' \
+  '  for (size_t i = 0; i < options->subprotocol_count && !chosen; i++) {
+    const char * want = options->subprotocols[i];' \
+  '  for (size_t i = options->subprotocol_count; i-- > 0 && !chosen;) {
+    const char * want = options->subprotocols[i];'
 
 plant ws-truncated-block-delivered src/http/ws_deflate.c testWs_deflate \
   'WsDeflate.DataCutOffInsideABlockIsNotDeliveredAsAMessage' \
@@ -958,11 +1024,6 @@ plant h2-client-sends-protocol-before-the-setting src/http/h2conn.c testH2connec
   '  if (ghttp_request_protocol(request) && c->peer.enable_connect_protocol != 1) {' \
   '  if (ghttp_request_protocol(request) && c->peer.enable_connect_protocol != 1 && 0) {'
 
-plant ws-h2-key-accepted src/http/ws_handshake.c testWs_h2 \
-  'WsH2Handshake.ASecWebSocketKeyOverHttp2IsRefused_Rfc8441_5' \
-  '    if (count_fields(h, "sec-websocket-key") != 0) {' \
-  '    if (count_fields(h, "sec-websocket-key") != 0 && 0) {'
-
 plant ws-h2-accept-value-accepted src/http/ws_handshake.c testWs_h2 \
   'WsH2ClientHandshake.EachWayAResponseCanBeWrongIsRefused' \
   '    if (count_fields(h, "sec-websocket-accept") != 0) {' \
@@ -981,9 +1042,13 @@ plant ws-h2-version-unchecked src/http/ws_handshake.c testWs_h2 \
 plant ws-h2-refusal-carries-connection src/http/ws_handshake.c testWs_h2 \
   'WsH2Handshake.EachWayARequestCanBeWrongIsRefusedWithItsStatus' \
   '  if (r == GHTTP_OK && !h2) {
-    r = ghttp_headers_add(h, "Connection", "close");' \
+    // A 426 names what to upgrade to (RFC 9110 section 15.5.22), and a sender
+    // of Upgrade says so in Connection too (section 7.8).
+    r = ghttp_headers_add(h, "Connection", mismatch ? "close, Upgrade" : "close");' \
   '  if (r == GHTTP_OK) {
-    r = ghttp_headers_add(h, "Connection", "close");'
+    // A 426 names what to upgrade to (RFC 9110 section 15.5.22), and a sender
+    // of Upgrade says so in Connection too (section 7.8).
+    r = ghttp_headers_add(h, "Connection", mismatch ? "close, Upgrade" : "close");'
 
 plant ws-h2-abrupt-end-not-1006 src/http/ws_h2.c testWs_h2 \
   'WsH2EndToEnd.AnEndStreamBeforeTheCloseIsAnAbnormalClosure1006' \

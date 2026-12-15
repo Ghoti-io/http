@@ -161,8 +161,8 @@ TEST(WsServerHandshake, TheRfcExampleIsAcceptedWithTheRfcExampleAnswer) {
   EXPECT_EQ(s.header("Upgrade"), "websocket");
   EXPECT_EQ(s.header("Connection"), "Upgrade");
   EXPECT_EQ(s.header("Sec-WebSocket-Accept"), RFC_ACCEPT);
-  // The server's own order decides, not the client's.
-  EXPECT_EQ(s.header("Sec-WebSocket-Protocol"), "superchat");
+  // The server's own order decides, not the client's (section 4.2.2 leaves the choice to the server).
+  EXPECT_EQ(s.header("Sec-WebSocket-Protocol"), "superchat") << "[check: ws-subprotocol-server-order]";
   EXPECT_STREQ(s.result.negotiated.subprotocol, "superchat");
   EXPECT_EQ(s.header("Sec-WebSocket-Extensions"), "<none>");
   EXPECT_FALSE(s.result.negotiated.deflate);
@@ -257,8 +257,15 @@ TEST(WsServerHandshake, EachWayAHandshakeCanBeWrongIsRefusedWithItsStatus) {
     EXPECT_EQ(s.result.status, c.status) << c.name;
     EXPECT_EQ(s.status(), c.status) << c.name;
     EXPECT_NE(std::string(s.result.reason), "") << c.name;
-    // A refusal closes the connection and has no body.
-    EXPECT_EQ(s.header("Connection"), "close") << c.name;
+    // A refusal closes the connection and has no body. A 426 names what to
+    // upgrade to (RFC 9110 sections 15.5.22 and 7.8).
+    if (c.status == 426) {
+      EXPECT_EQ(s.header("Connection"), "close, Upgrade") << c.name;
+      EXPECT_EQ(s.header("Upgrade"), "websocket") << c.name << " [check: ws-426-no-upgrade]";
+    } else {
+      EXPECT_EQ(s.header("Connection"), "close") << c.name;
+      EXPECT_EQ(s.header("Upgrade"), "<none>") << c.name;
+    }
     EXPECT_EQ(s.header("Content-Length"), "0") << c.name;
     EXPECT_EQ(s.header("Sec-WebSocket-Accept"), "<none>") << c.name;
     if (c.status == 426) { EXPECT_EQ(s.header("Sec-WebSocket-Version"), "13") << c.name; }

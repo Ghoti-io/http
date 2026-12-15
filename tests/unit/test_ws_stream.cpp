@@ -138,10 +138,10 @@ TEST(WsStream, ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt) {
       GHTTP_WsUtf8 v;
       ghttp_ws_utf8_init(&v);
       EXPECT_EQ(ghttp_ws_utf8_feed(&v, reinterpret_cast<const uint8_t *>(e.data.data()), e.data.size()), GHTTP_OK);
-      EXPECT_NE(ghttp_ws_utf8_complete(&v), 0) << "a part ends inside a character";
+      EXPECT_NE(ghttp_ws_utf8_complete(&v), 0) << "a part ends inside a character" << "[check: ws-part-splits-codepoint]";
       joined += e.data;
     }
-    EXPECT_EQ(joined, m);
+    EXPECT_EQ(joined, m) << "[check: ws-stream-lent-clears-all]";
   }
 }
 
@@ -153,7 +153,7 @@ TEST(WsStream, EveryPartButTheLastIsNonemptyAndNoneIsLargerThanAsked) {
     ASSERT_EQ(r.result, GHTTP_OK);
     ASSERT_GE(r.events.size(), 2u);
     for (size_t i = 0; i < r.events.size(); i++) {
-      EXPECT_LE(r.events[i].data.size(), n) << i;
+      EXPECT_LE(r.events[i].data.size(), n) << i << "[check: ws-part-larger-than-asked]";
       if (i + 1 < r.events.size()) {
         EXPECT_TRUE(r.events[i].more);
         EXPECT_FALSE(r.events[i].data.empty()) << "a part with nothing in it, " << i;
@@ -182,7 +182,7 @@ TEST(WsStream, TheFramesAMessageArrivedInAreCountedOnTheLastPartOnly) {
       + wsf(0, m.substr(22), true));
   ASSERT_EQ(r.result, GHTTP_OK);
   EXPECT_EQ(r.events, model_parts(m, 6, false, 3, false));
-  for (size_t i = 0; i + 1 < r.events.size(); i++) EXPECT_EQ(r.events[i].fragments, 0u) << i;
+  for (size_t i = 0; i + 1 < r.events.size(); i++) EXPECT_EQ(r.events[i].fragments, 0u) << i << "[check: ws-stream-fragments-every-part]";
   EXPECT_EQ(r.events.back().fragments, 3u);
 }
 
@@ -202,7 +202,7 @@ TEST(WsStream, AFrameThatEndsExactlyWhereAPartDoesIsStillEnded) {
     ASSERT_EQ(q.result, GHTTP_OK);
     std::vector<WsEv> want = model_parts(m2, n, false, 2, false);
     for (auto & e : model_parts("after", n, true, 1, false)) want.push_back(e);
-    EXPECT_EQ(q.events, want) << n;
+    EXPECT_EQ(q.events, want) << n << "[check: ws-stream-pending-end-lost]";
   }
 }
 
@@ -349,7 +349,7 @@ TEST(WsStream, ACompressedMessageThatInflatesHugelyIsHeldAPartAtATime) {
     for (auto & e : r.events) joined += e.data.size();
     EXPECT_EQ(joined, m.size());
     // The decompressor's own state, a window and tables, is what there is besides a part.
-    EXPECT_LT(a.peak_bytes() - base, 512u << 10) << "held while streaming";
+    EXPECT_LT(a.peak_bytes() - base, 512u << 10) << "held while streaming" << "[check: ws-stream-compressed-unbounded]";
   }
 }
 
@@ -367,7 +367,7 @@ TEST(WsStream, TheMessageLimitIsTheWholeMessagesAndNotAParts) {
     // Three frames, each within the frame limit, that together pass the message limit.
     Streamer s(8, nullptr, &lim);
     WsRun r = s.side.feed(wsf(2, ws_random_bytes(60), false) + wsf(0, ws_random_bytes(60), true));
-    EXPECT_EQ(r.result, GHTTP_ERR_LIMIT);
+    EXPECT_EQ(r.result, GHTTP_ERR_LIMIT) << "[check: ws-stream-total-from-buffer]";
     EXPECT_EQ(r.code, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG);
   }
   {
@@ -392,7 +392,7 @@ TEST(WsStream, TheExpansionRatioIsTheSameWhenStreamingAsWhole) {
       for (size_t n : {4u, 100u, 4096u}) {
         Streamer s(n, &neg, &lim);
         WsRun r = s.side.feed(wire);
-        EXPECT_EQ(r.result, w.result) << "ratio " << ratio << " size " << size << " part " << n;
+        EXPECT_EQ(r.result, w.result) << "ratio " << ratio << " size " << size << " part " << n << "[check: ws-stream-input-recounted]";
         EXPECT_EQ(r.code, w.code) << "ratio " << ratio << " size " << size << " part " << n;
       }
     }
@@ -438,13 +438,13 @@ TEST(WsStream, ACloseInsideAMessageEndsItWithNoLastPart) {
 TEST(WsStream, ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage) {
   WsSide s(GHTTP_WS_SERVER);
   EXPECT_EQ(ghttp_ws_conn_set_streaming(nullptr, 8), GHTTP_ERR_INVALID);
-  for (size_t bad : {1u, 2u, 3u}) EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), bad), GHTTP_ERR_INVALID) << bad;
+  for (size_t bad : {1u, 2u, 3u}) EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), bad), GHTTP_ERR_INVALID) << bad << "[check: ws-stream-small-size-allowed]";
   EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), SIZE_MAX), GHTTP_ERR_INVALID);
   EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), 4), GHTTP_OK);
   EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), 0), GHTTP_OK);
   // Mid message: the first frame of a fragmented message has been read.
   s.feed(wsf(2, "abc", false));
-  EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), 8), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_ws_conn_set_streaming(s.get(), 8), GHTTP_ERR_INVALID) << "[check: ws-stream-midmessage-allowed]";
   // Whole messages stay whole when the setting was never made, and after it is set back to 0.
   WsSide t(GHTTP_WS_SERVER);
   ASSERT_EQ(ghttp_ws_conn_set_streaming(t.get(), 4), GHTTP_OK);
@@ -474,7 +474,7 @@ TEST(WsStream, TheCodecIsInAFrameUntilItsLastOctetHasBeenTaken) {
   ASSERT_EQ(used, 1u);
   ASSERT_EQ(e.type, GHTTP_WS_EVENT_BINARY);
   ASSERT_EQ(e.more, 1);
-  EXPECT_EQ(ghttp_ws_conn_in_frame(s.side.get()), 0);
+  EXPECT_EQ(ghttp_ws_conn_in_frame(s.side.get()), 0) << "[check: ws-stream-in-frame-at-end]";
   size_t u2 = 0;
   ASSERT_EQ(ghttp_ws_conn_feed(s.side.get(), nullptr, 0, &u2, &e), GHTTP_OK);
   EXPECT_EQ(e.type, GHTTP_WS_EVENT_BINARY);

@@ -499,7 +499,8 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
     announced = []
 
     proc = subprocess.Popen(
-        argv + [image, "wstest", "-m", "fuzzingserver", "-s", "/work/fuzzingserver.json"],
+        argv + [image, "wstest", "-m", "fuzzingserver", "-s", "/work/fuzzingserver.json",
+                "--webport", str(free_port())],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def pump():

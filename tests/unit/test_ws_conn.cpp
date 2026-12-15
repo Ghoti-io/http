@@ -336,6 +336,46 @@ TEST(WsConn, APongThatHasBegunToBeWrittenIsNotReplaced) {
   ghttp_ws_conn_destroy(c);
 }
 
+TEST(WsConn, APingAfterThisEndsOwnCloseIsStillAnsweredUntilTheCloseIsReceived_Rfc6455_5_5_2) {
+  // 5.5.2: a Pong is owed "unless it already received a Close frame"; a Close
+  // this end has only sent does not excuse it.
+  GHTTP_WsConn * c = nullptr;
+  ASSERT_EQ(ghttp_ws_conn_create(nullptr, GHTTP_WS_SERVER, nullptr, nullptr, &c), GHTTP_OK);
+  ASSERT_EQ(ghttp_ws_conn_close(c, 1000, "bye", 3), GHTTP_OK);
+  size_t n = 0;
+  ghttp_ws_conn_output(c, &n);
+  ghttp_ws_conn_output_consume(c, n);
+  std::string in = ping("late");
+  size_t used;
+  GHTTP_WsEvent e;
+  ASSERT_EQ(ghttp_ws_conn_feed(c, in.data(), in.size(), &used, &e), GHTTP_OK);
+  EXPECT_EQ(e.type, GHTTP_WS_EVENT_PING);
+  const uint8_t * out = ghttp_ws_conn_output(c, &n);
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(out), n), std::string("\x8a\x04late", 6))
+      << "[check: ws-no-pong-after-own-close]";
+  ghttp_ws_conn_destroy(c);
+}
+
+TEST(WsConn, ACloseIsQueuedWhateverTheQueueHolds_Rfc6455_5_5_1) {
+  GHTTP_WsLimits l = limits();
+  l.max_buffered_bytes = 400;
+  GHTTP_WsConn * c = nullptr;
+  ASSERT_EQ(ghttp_ws_conn_create(nullptr, GHTTP_WS_SERVER, &l, nullptr, &c), GHTTP_OK);
+  std::string body(125, 'p');
+  int queued = 0;
+  while (ghttp_ws_conn_send_ping(c, body.data(), body.size()) == GHTTP_OK) {
+    queued++;
+  }
+  EXPECT_GE(queued, 2);
+  while (ghttp_ws_conn_send_ping(c, "x", 1) == GHTTP_OK) {
+    queued++;
+  }
+  EXPECT_EQ(ghttp_ws_conn_send_ping(c, "x", 1), GHTTP_ERR_LIMIT) << "the queue is full";
+  EXPECT_EQ(ghttp_ws_conn_close(c, 1000, "bye", 3), GHTTP_OK) << "[check: ws-close-not-forced]";
+  EXPECT_EQ(ghttp_ws_conn_state(c), GHTTP_WS_STATE_CLOSING);
+  ghttp_ws_conn_destroy(c);
+}
+
 TEST(WsConn, PingsWhileALargeMessageIsQueuedDoNotFillTheQueueWithPongs) {
   GHTTP_WsLimits l = limits();
   l.max_buffered_bytes = 2000;
@@ -780,11 +820,13 @@ TEST(WsConn, ACloseIsSentOnceAndNothingElseAfterIt) {
   EXPECT_EQ(ghttp_ws_conn_send_message(s.get(), GHTTP_WS_MESSAGE_TEXT, "x", 1), GHTTP_ERR_INVALID);
   EXPECT_EQ(ghttp_ws_conn_send_ping(s.get(), "x", 1), GHTTP_ERR_INVALID);
   EXPECT_EQ(ghttp_ws_conn_send_pong(s.get(), "x", 1), GHTTP_ERR_INVALID);
-  // And a Ping from the peer after our Close is answered with nothing.
+  // A Ping from the peer is still answered until its own Close arrives
+  // (RFC 6455 section 5.5.3), and then by nothing.
   s.take_output();
   WsRun r = s.feed(ping("late"));
   EXPECT_EQ(r.events, (Events{ev(GHTTP_WS_EVENT_PING, "late")}));
-  EXPECT_EQ(r.output, "");
+  EXPECT_EQ(r.output, std::string("\x8a\x04late", 6));
+
 }
 
 TEST(WsConn, ACloseTheCallerSendsIsCheckedLikeTheOneItWouldReceive) {
@@ -1209,7 +1251,7 @@ TEST(WsConnInFrame, IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut)
     GHTTP_WsEvent e;
     ASSERT_EQ(ghttp_ws_conn_feed(s.get(), all.data() + i, 1, &used, &e), GHTTP_OK) << i;
     ASSERT_EQ(used, 1u);
-    EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()) != 0, bool(inside[i + 1])) << "after octet " << i;
+    EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()) != 0, bool(inside[i + 1])) << "after octet " << i << "[check: ws-in-frame-header]";
     s.take_output();
   }
 }
@@ -1250,7 +1292,7 @@ TEST(WsConnInFrame, IsFalseOnceTheConnectionHasFailedAndForANullConnection) {
   size_t used = 0;
   GHTTP_WsEvent e;
   EXPECT_NE(ghttp_ws_conn_feed(s.get(), bad, 1, &used, &e), GHTTP_OK);
-  EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()), 0);
+  EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()), 0) << "[check: ws-in-frame-after-failure]";
   EXPECT_EQ(ghttp_ws_conn_in_frame(nullptr), 0);
 }
 

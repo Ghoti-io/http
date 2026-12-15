@@ -402,6 +402,14 @@ int ghttp_ws_is_upgrade_request(const GHTTP_Request * request) {
 static GHTTP_Result refuse_as(bool h2, GHTTP_Response * response,
     GHTTP_WsServerResult * result, int status, const char * phrase,
     const char * reason) {
+  // 426 is HTTP/1.1's answer to another version. HTTP/2 has no Upgrade field
+  // to go with it (RFC 9113 section 8.2.2), so there it is the 400 that RFC
+  // 6455 section 4.4 shows, with the version this server speaks.
+  bool mismatch = status == 426;
+  if (mismatch && h2) {
+    status = 400;
+    phrase = "Bad Request";
+  }
   GHTTP_Result r = ghttp_response_set_status(response, status, phrase);
   if (r == GHTTP_OK) {
     r = ghttp_response_set_version(response, 1);
@@ -411,12 +419,17 @@ static GHTTP_Result refuse_as(bool h2, GHTTP_Response * response,
   // HTTP/2 has no Connection field (RFC 9113 section 8.2.2): the stream ends
   // instead, and the caller ends it with the response.
   if (r == GHTTP_OK && !h2) {
-    r = ghttp_headers_add(h, "Connection", "close");
+    // A 426 names what to upgrade to (RFC 9110 section 15.5.22), and a sender
+    // of Upgrade says so in Connection too (section 7.8).
+    r = ghttp_headers_add(h, "Connection", mismatch ? "close, Upgrade" : "close");
+  }
+  if (r == GHTTP_OK && !h2 && mismatch) {
+    r = ghttp_headers_add(h, "Upgrade", "websocket");
   }
   if (r == GHTTP_OK) {
     r = ghttp_headers_add(h, "Content-Length", "0");
   }
-  if (r == GHTTP_OK && status == 426) {
+  if (r == GHTTP_OK && mismatch) {
     r = ghttp_headers_add(h, "Sec-WebSocket-Version", "13");
   }
   if (r == GHTTP_OK && status == 405) {
@@ -607,13 +620,9 @@ static GHTTP_Result server_handshake(bool h2, const GHTTP_Request * request,
   const char * key = NULL;
   size_t key_len = 0;
   if (h2) {
-    // RFC 8441 section 5: the key and the accept value are not used. A key here
-    // is a client written for the other carrier, or one probing for a server
-    // that takes either; there is nothing for it to prove, so it is refused.
-    if (count_fields(h, "sec-websocket-key") != 0) {
-      return refuse(response, result, 400, "Bad Request",
-          "Sec-WebSocket-Key is not used over HTTP/2");
-    }
+    // RFC 8441 section 5: the key and the accept value are not used. A client
+    // written for the other carrier may send one; it is ignored, and no accept
+    // value is sent.
   } else if (!single_field(h, "sec-websocket-key", &key, &key_len)
       || !ghttp_ws_key_is_valid(key, key_len)) {
     return refuse(response, result, 400, "Bad Request",
@@ -631,7 +640,7 @@ static GHTTP_Result server_handshake(bool h2, const GHTTP_Request * request,
   }
 
   // Subprotocol: the first the server serves, in its own order, that the
-  // client offered.
+  // client offered. RFC 6455 section 4.2.2 leaves the choice to the server.
   Offered offered;
   memset(&offered, 0, sizeof(offered));
   if (!each_token(h, "sec-websocket-protocol", collect_token, &offered)) {

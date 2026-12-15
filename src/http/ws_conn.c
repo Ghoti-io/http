@@ -719,7 +719,7 @@ static GHTTP_Result emit_part(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
 static GHTTP_Result on_control(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   switch (c->fh.opcode) {
     case GHTTP_WS_OP_PING: {
-      if (!c->close_sent) {
+      if (!c->close_received) {
         uint8_t key[4];
         const uint8_t * kp = NULL;
         if (c->role == GHTTP_WS_CLIENT) {
@@ -1188,7 +1188,9 @@ GHTTP_Result ghttp_ws_conn_close(GHTTP_WsConn * c, uint16_t code,
     }
     kp = key;
   }
-  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, false);
+  // Forced: the Close is the one frame an endpoint must always be able to
+  // send (RFC 6455 section 5.5.1), and there is at most one.
+  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);
   if (r == GHTTP_OK) {
     c->close_sent = true;
   }

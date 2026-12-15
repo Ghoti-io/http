@@ -138,15 +138,14 @@ TEST(WsH2Handshake, SubprotocolAndPermessageDeflateAreNegotiatedAsOverHttp1) {
   ghttp_request_destroy(q);
 }
 
-TEST(WsH2Handshake, ASecWebSocketKeyOverHttp2IsRefused_Rfc8441_5) {
+TEST(WsH2Handshake, ASecWebSocketKeyOverHttp2IsIgnoredAndNotAnswered_Rfc8441_5) {
   GHTTP_Request * q = h2_request("CONNECT", "websocket",
       {{"host", "h"}, {"sec-websocket-version", "13"},
        {"sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="}});
   Served s(q);
-  EXPECT_EQ(s.res.accepted, 0);
-  EXPECT_EQ(s.res.status, 400);
-  EXPECT_EQ(s.header("connection"), "<none>") << "HTTP/2 has no Connection field";
-  EXPECT_EQ(s.header("content-length"), "0");
+  EXPECT_EQ(s.res.accepted, 1) << "[check: ws-h2-key-refused]";
+  EXPECT_EQ(s.res.status, 200);
+  EXPECT_EQ(s.header("sec-websocket-accept"), "<none>");
   ghttp_request_destroy(q);
 }
 
@@ -158,7 +157,7 @@ TEST(WsH2Handshake, EachWayARequestCanBeWrongIsRefusedWithItsStatus) {
     {"another :protocol", "CONNECT", "connect-udp", {{"host", "h"}, {"sec-websocket-version", "13"}}, 400},
     {"no version", "CONNECT", "websocket", {{"host", "h"}}, 400},
     {"two versions", "CONNECT", "websocket", {{"host", "h"}, {"sec-websocket-version", "13"}, {"sec-websocket-version", "13"}}, 400},
-    {"version 8", "CONNECT", "websocket", {{"host", "h"}, {"sec-websocket-version", "8"}}, 426},
+    {"version 8", "CONNECT", "websocket", {{"host", "h"}, {"sec-websocket-version", "8"}}, 400},
     {"no host", "CONNECT", "websocket", {{"sec-websocket-version", "13"}}, 400},
     {"two origins", "CONNECT", "websocket", {{"host", "h"}, {"sec-websocket-version", "13"}, {"origin", "a"}, {"origin", "b"}}, 400},
     {"duplicate subprotocol", "CONNECT", "websocket", {{"host", "h"}, {"sec-websocket-version", "13"}, {"sec-websocket-protocol", "a, a"}}, 400},
@@ -176,7 +175,12 @@ TEST(WsH2Handshake, EachWayARequestCanBeWrongIsRefusedWithItsStatus) {
     EXPECT_EQ(s.res.accepted, 0) << c.what;
     EXPECT_EQ(s.res.status, c.status) << c.what;
     EXPECT_EQ(s.header("connection"), "<none>") << c.what;
-    if (c.status == 426) { EXPECT_EQ(s.header("sec-websocket-version"), "13"); }
+    // No Upgrade field exists here (RFC 9113 section 8.2.2), so another version
+    // is the 400 of RFC 6455 section 4.4, naming the version this server speaks.
+    EXPECT_EQ(s.header("upgrade"), "<none>") << c.what;
+    if (std::string(c.what) == "version 8") {
+      EXPECT_EQ(s.header("sec-websocket-version"), "13") << "[check: ws-h2-version-header]";
+    }
     if (c.status == 405) { EXPECT_EQ(s.header("allow"), "CONNECT"); }
     ghttp_request_destroy(q);
   }
@@ -688,10 +692,10 @@ TEST(WsH2EndToEnd, AServerThatRefusesAnswersAndEndsTheStream) {
   ASSERT_EQ(ghttp_h2_conn_send_request(cli.h2, q, "https", 0, &cli.stream), GHTTP_OK);
   ghttp_request_destroy(q);
   run(cli, srv);
-  EXPECT_EQ(srv.refused, 426);
+  EXPECT_EQ(srv.refused, 400);
   EXPECT_EQ(srv.ad, nullptr);
   EXPECT_FALSE(ghttp_h2_conn_stream_is_active(srv.h2, cli.stream)) << "ended with the refusal";
-  EXPECT_EQ(cli.refused, 426);
+  EXPECT_EQ(cli.refused, 400);
   EXPECT_EQ(cli.ad, nullptr);
   EXPECT_EQ(cli.h2_result, GHTTP_OK);
   EXPECT_EQ(srv.h2_result, GHTTP_OK);

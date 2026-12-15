@@ -73,7 +73,7 @@ TEST(WsMemory, AHeaderThatDeclaresALotHoldsNothingNearIt) {
     WsRun r = s.feed(declare(1, d, 10));
     EXPECT_EQ(r.result, GHTTP_OK) << d;
     // Ten octets arrived: what is held is a few kibibytes whatever was declared.
-    EXPECT_LT(a.peak_bytes() - before, 4096u) << "declared " << d;
+    EXPECT_LT(a.peak_bytes() - before, 4096u) << "declared " << d << "[check: ws-alloc-by-header]";
   }
 }
 
@@ -142,7 +142,7 @@ TEST(WsMemory, ADeliveredMessagesStorageIsGivenBackWhenTheNextFeedBegins) {
   EXPECT_GE(a.live_bytes() - before, 1u << 20);
   // The next feed, even of nothing, is where the lent message is let go.
   ASSERT_EQ(ghttp_ws_conn_feed(s.get(), nullptr, 0, &used, &e), GHTTP_OK);
-  EXPECT_LT(a.live_bytes() - before, 70000u);
+  EXPECT_LT(a.live_bytes() - before, 70000u) << "[check: ws-message-storage-kept]";
 }
 
 TEST(WsMemory, ASmallMessagesStorageIsKeptForTheNext) {
@@ -168,7 +168,7 @@ TEST(WsMemory, TheOutputQueueGivesBackWhatALargeSendNeededOnceItIsWritten) {
   ASSERT_EQ(ghttp_ws_conn_send_message(s.get(), GHTTP_WS_MESSAGE_BINARY, big.data(), big.size()), GHTTP_OK);
   EXPECT_GE(a.live_bytes() - before, 1u << 20);
   (void)s.take_output();
-  EXPECT_LT(a.live_bytes() - before, 70000u);
+  EXPECT_LT(a.live_bytes() - before, 70000u) << "[check: ws-output-storage-kept]";
 }
 
 TEST(WsMemory, TheCompressorsStagingStorageIsGivenBackAfterALargeSend) {
@@ -192,7 +192,7 @@ TEST(WsMemory, TheCompressorsStagingStorageIsGivenBackAfterALargeSend) {
   };
   size_t small = held_after("hello");
   size_t large = held_after(noise);
-  EXPECT_LT(large, small + 70000u);
+  EXPECT_LT(large, small + 70000u) << "[check: ws-staging-storage-kept]";
 }
 
 // ---- Compression state is held for a message, or for the connection --------------------------------------
@@ -256,8 +256,8 @@ constexpr size_t kIdleBound = 16 * 1024;  // what an idle connection may hold: i
 TEST(WsMemoryDeflate, AConnectionThatAgreedNoContextTakeoverHoldsNoCompressionStateBetweenMessages) {
   GHTTP_WsNegotiated neg = ws_deflate_negotiated(true, true);
   for (int times : {1, 2, 5}) {
-    EXPECT_LT(held_after_sending(neg, times), kIdleBound) << "sent " << times;
-    EXPECT_LT(held_after_receiving(neg, times), kIdleBound) << "received " << times;
+    EXPECT_LT(held_after_sending(neg, times), kIdleBound) << "sent " << times << "[check: ws-deflate-kept]";
+    EXPECT_LT(held_after_receiving(neg, times), kIdleBound) << "received " << times << "[check: ws-inflate-state-kept]";
   }
 }
 

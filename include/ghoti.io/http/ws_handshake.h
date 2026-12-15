@@ -216,7 +216,7 @@ GHTTP_API int ghttp_ws_is_upgrade_request(const GHTTP_Request * request);
 /** What a server accepts. Initialise with ghttp_ws_server_options_default(). */
 typedef struct GHTTP_WsServerOptions {
   size_t size;  ///< sizeof(GHTTP_WsServerOptions); set by _default().
-  /** The subprotocols served, in order of preference; the first one the client offered is chosen. */
+  /** The subprotocols served, in order of preference; the first of them that the client offered is chosen. */
   const char * const * subprotocols;
   size_t subprotocol_count;
   /** Negotiate permessage-deflate if the client offers it. Default 0. */
