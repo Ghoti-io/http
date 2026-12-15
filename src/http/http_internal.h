@@ -88,6 +88,13 @@ GHTTP_Result ghttp_request_assign(GHTTP_Request * request, const char * method,
 GHTTP_Result ghttp_response_assign(GHTTP_Response * response, int status,
     const char * reason, size_t reason_len, int minor);
 
+/**
+ * Give the storage back if the buffer is empty and holds room for more than
+ * @p keep octets; otherwise do nothing. For a buffer that held one large
+ * message and is going to sit idle.
+ */
+void ghttp_buffer_trim(GHTTP_Buffer * buffer, size_t keep);
+
 /** Drop the byte count to @p size, undoing appends after a failure. */
 void ghttp_buffer_truncate(GHTTP_Buffer * buffer, size_t size);
 

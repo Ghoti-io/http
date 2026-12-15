@@ -45,6 +45,13 @@
 /** Payload is unmasked and processed this much at a time. */
 #define PIECE 512u
 
+/**
+ * A buffer of this connection that is empty and holds more than this much is
+ * freed: a connection that has received one large message and then sits idle
+ * keeps nothing of it.
+ */
+#define IDLE_KEEP 65536u
+
 typedef enum { IN_HEADER, IN_PAYLOAD } InState;
 
 struct GHTTP_WsConn {
@@ -220,6 +227,7 @@ const uint8_t * ghttp_ws_conn_output(const GHTTP_WsConn * c, size_t * len) {
 void ghttp_ws_conn_output_consume(GHTTP_WsConn * c, size_t n) {
   if (c) {
     ghttp_buffer_consume(c->out, n);
+    ghttp_buffer_trim(c->out, IDLE_KEEP);
     if (c->pong_pending) {
       if (n > c->pong_off) {
         c->pong_pending = false;  // its first octet has gone: it is on the wire
@@ -771,6 +779,7 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
   }
   if (c->lent) {
     ghttp_buffer_clear(c->msg);
+    ghttp_buffer_trim(c->msg, IDLE_KEEP);
     c->lent = false;
   }
   if (c->close_received) {
@@ -935,6 +944,8 @@ static GHTTP_Result send_data(GHTTP_WsConn * c, GHTTP_WsMessageType type,
   }
   r = queue_frame(c, first ? (uint8_t)type : GHTTP_WS_OP_CONTINUATION, fin,
       first && compress, payload, plen, kp, false);
+  ghttp_buffer_clear(c->scratch);
+  ghttp_buffer_trim(c->scratch, IDLE_KEEP);
   if (r != GHTTP_OK) {
     if (compress) {
       (void)fail(c, r, GHTTP_WS_CLOSE_INTERNAL_ERROR, "a compressed frame could not be queued");

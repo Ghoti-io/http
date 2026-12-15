@@ -99,6 +99,17 @@ GHTTP_Result ghttp_buffer_append(
   return GHTTP_OK;
 }
 
+void ghttp_buffer_trim(GHTTP_Buffer * buffer, size_t keep) {
+  if (!buffer || buffer->len != 0 || buffer->cap <= keep) {
+    return;
+  }
+  // Nothing in it is wanted, so the storage is freed whole: the next append
+  // starts small, and nothing can fail here.
+  gcu_allocator_free(buffer->allocator, buffer->data);
+  buffer->data = NULL;
+  buffer->cap = 0;
+}
+
 void ghttp_buffer_truncate(GHTTP_Buffer * buffer, size_t size) {
   if (buffer && size <= buffer->len) {
     buffer->len = size;

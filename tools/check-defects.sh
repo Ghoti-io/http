@@ -595,6 +595,35 @@ plant ws-control-flood-unbounded src/http/ws_conn.c testWs_conn \
   '    if (++c->ctl_count > c->limits.max_control_per_interval) {' \
   '    if (++c->ctl_count > c->limits.max_control_per_interval && 0) {'
 
+plant ws-alloc-by-header src/http/ws_conn.c testWs_memory \
+  'WsMemory.AHeaderThatDeclaresALotHoldsNothingNearIt' \
+  '  c->msg_frames++;
+  if (c->msg_compressed) {' \
+  '  c->msg_frames++;
+  {  // PLANTED: room sized from the length the header declares
+    void * hold = NULL;
+    size_t hold_cap = 0;
+    if (ghttp_reserve(c->allocator, &hold, &hold_cap, (size_t)fh->payload_len, 1, 256) == GHTTP_OK) {
+      gcu_allocator_free(c->allocator, hold);
+    }
+  }
+  if (c->msg_compressed) {'
+
+plant ws-message-storage-kept src/http/ws_conn.c testWs_memory \
+  'WsMemory.ADeliveredMessagesStorageIsGivenBackWhenTheNextFeedBegins' \
+  '    ghttp_buffer_trim(c->msg, IDLE_KEEP);' \
+  '    // PLANTED: the delivered message keeps its storage'
+
+plant ws-output-storage-kept src/http/ws_conn.c testWs_memory \
+  'WsMemory.TheOutputQueueGivesBackWhatALargeSendNeededOnceItIsWritten' \
+  '    ghttp_buffer_trim(c->out, IDLE_KEEP);' \
+  '    // PLANTED: the output queue keeps its storage'
+
+plant ws-staging-storage-kept src/http/ws_conn.c testWs_memory \
+  'WsMemory.TheCompressorsStagingStorageIsGivenBackAfterALargeSend' \
+  '  ghttp_buffer_trim(c->scratch, IDLE_KEEP);' \
+  '  // PLANTED: the staging buffer keeps its storage'
+
 plant ws-mask-offset-forgotten src/http/ws_conn.c testWs_split \
   'WsSplit.AValidStreamGivesTheSameAnswerCutAnywhereAtEitherRole' \
   '          ghttp_ws_mask(piece, k, c->fh.mask_key, c->payload_done);' \
