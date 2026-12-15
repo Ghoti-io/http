@@ -13,7 +13,7 @@
     run.py [--ws-echo PATH] [--direction server|client|both]
            [--quick | --full] [--cases PATTERNS] [--exclude PATTERNS]
            [--expected FILE] [--outdir DIR] [--keep] [--propose FILE]
-           [--control]
+           [--control] [--stream N]
 
 README (this comment is the documentation; there is no other file)
 ------------------------------------------------------------------
@@ -422,8 +422,11 @@ def spec_for(outdir_in_container, cases, exclude, url=None, agent_url=None):
     return spec
 
 
+STREAM = []  # ["--stream", "N"] when ws_echo is to receive in parts
+
+
 def start_ws_echo_server(ws_echo, errfile, env):
-    proc = subprocess.Popen([ws_echo, "server", "0"], stdout=subprocess.PIPE,
+    proc = subprocess.Popen([ws_echo, "server", "0"] + STREAM, stdout=subprocess.PIPE,
                             stderr=errfile, text=True, env=env)
     line = proc.stdout.readline()
     m = re.fullmatch(r"listening (\d+)\n", line)
@@ -519,7 +522,7 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
             raise Failure("the fuzzingserver will run %d cases and the suite's own selection "
                           "is %d" % (announced[0], len(selected)))
         started = time.monotonic()
-        done = subprocess.run([ws_echo, "client", "127.0.0.1", str(port), AGENT],
+        done = subprocess.run([ws_echo, "client", "127.0.0.1", str(port), AGENT] + STREAM,
                               capture_output=True, text=True, timeout=timeout, env=env)
         seconds = time.monotonic() - started
     finally:
@@ -569,6 +572,9 @@ def main(argv):
     ap.add_argument("--propose", help="write a candidate expected.tsv here")
     ap.add_argument("--control", action="store_true",
                     help="run with a deliberately wrong echo; exit 0 only if the comparison fails")
+    ap.add_argument("--stream", type=int, default=0, metavar="N",
+                    help="ws_echo receives in parts of N octets and echoes each as a frame; "
+                         "every case must come out as expected.tsv says it does without")
     ap.add_argument("--timeout", type=int, default=7200, help="seconds per direction")
     args = ap.parse_args(argv)
 
@@ -576,6 +582,11 @@ def main(argv):
         sys.stderr.write("run.py: --ws-echo (or $WS_ECHO) must name the built ws_echo\n")
         return 2
     ws_echo = os.path.abspath(args.ws_echo)
+    if args.stream:
+        if args.stream < 4:
+            sys.stderr.write("run.py: --stream wants a part size of at least 4\n")
+            return 2
+        STREAM[:] = ["--stream", str(args.stream)]
 
     try:
         selftest()

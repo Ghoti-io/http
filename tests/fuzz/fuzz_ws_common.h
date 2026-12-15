@@ -116,10 +116,15 @@ inline void ws_check_output(const std::string & out, GHTTP_WsRole role, bool def
  * Drive a connection with @p pieces. With @p echo every message delivered is
  * sent back (so the send side and the compressor are exercised by whatever the
  * input is), and every Ping's payload is also sent as a Ping of our own.
+ *
+ * With @p stream a part size, messages are delivered in parts
+ * (ghttp_ws_conn_set_streaming()) and the transcript is of the messages they
+ * join to, so that it is the same as a run without it: what a streamed
+ * message comes to, and what ends it, may not depend on how it was delivered.
  */
 inline WsFuzzRun ws_run(GHTTP_WsRole role, const GHTTP_WsLimits & limits,
     const GHTTP_WsNegotiated & neg, const std::vector<std::string> & pieces,
-    const GHTTP_Allocator * alloc, bool echo) {
+    const GHTTP_Allocator * alloc, bool echo, size_t stream = 0) {
   WsFuzzRun run;
   GHTTP_WsConn * c = nullptr;
   run.result = ghttp_ws_conn_create(alloc, role, &limits, &neg, &c);
@@ -129,6 +134,10 @@ inline WsFuzzRun ws_run(GHTTP_WsRole role, const GHTTP_WsLimits & limits,
   }
   uint32_t rng = 99;
   ghttp_ws_conn_set_random(c, ws_fixed_random, &rng);
+  if (stream) {
+    REQUIRE(ghttp_ws_conn_set_streaming(c, stream) == GHTTP_OK, "a part size of four or more was refused");
+  }
+  std::string acc;  // the parts of the message being streamed
   std::string & t = run.transcript;
   auto drain = [&]() {
     size_t n = 0;
@@ -177,20 +186,49 @@ inline WsFuzzRun ws_run(GHTTP_WsRole role, const GHTTP_WsLimits & limits,
       REQUIRE(used <= piece.size() - off, "consumed more than was given");
       REQUIRE(ev.size == sizeof(GHTTP_WsEvent), "event size");
       off += used;
+      const uint8_t * edata = ev.data;
+      size_t elen = ev.data_len;
+      std::string joined;  // the whole message, when it came in parts
+      if (ev.type == GHTTP_WS_EVENT_TEXT || ev.type == GHTTP_WS_EVENT_BINARY) {
+        REQUIRE(stream || !ev.more, "a part of a message when parts were not asked for");
+        if (stream) {
+          REQUIRE(ev.data != nullptr || ev.data_len == 0, "a part with data_len but no data");
+          REQUIRE(ev.data_len <= stream, "a part larger than was asked for");
+          acc.append(reinterpret_cast<const char *>(ev.data), ev.data_len);
+          if (ev.type == GHTTP_WS_EVENT_TEXT) {
+            GHTTP_WsUtf8 pv;
+            ghttp_ws_utf8_init(&pv);
+            REQUIRE(ghttp_ws_utf8_feed(&pv, ev.data, ev.data_len) == GHTTP_OK && ghttp_ws_utf8_complete(&pv),
+                "a text part that is not whole characters");
+          }
+          if (ev.more) {
+            REQUIRE(ev.data_len > 0, "an empty part that is not the last");
+            REQUIRE(ev.fragments == 0, "a frame count on a part that is not the last");
+            drain();
+            continue;
+          }
+          joined.swap(acc);  // the next message starts empty
+          edata = reinterpret_cast<const uint8_t *>(joined.data());
+          elen = joined.size();
+        }
+      }
+      if (ev.type == GHTTP_WS_EVENT_CLOSE) {
+        acc.clear();  // a Close ends a message that was in parts
+      }
       if (ev.type != GHTTP_WS_EVENT_NEED_MORE) {
         t += "E" + std::to_string(ev.type) + " c" + std::to_string(ev.code) + " z" + std::to_string(ev.compressed)
             + " f" + std::to_string(ev.fragments) + " r" + std::to_string(ev.rsv) + " ";
         REQUIRE(ev.data != nullptr || ev.data_len == 0, "an event with data_len but no data");
-        t.append(reinterpret_cast<const char *>(ev.data), ev.data_len).append("\n");
+        t.append(reinterpret_cast<const char *>(edata), elen).append("\n");
       }
       if (ev.type == GHTTP_WS_EVENT_TEXT) {
         GHTTP_WsUtf8 v;
         ghttp_ws_utf8_init(&v);
-        REQUIRE(ghttp_ws_utf8_feed(&v, ev.data, ev.data_len) == GHTTP_OK && ghttp_ws_utf8_complete(&v),
+        REQUIRE(ghttp_ws_utf8_feed(&v, edata, elen) == GHTTP_OK && ghttp_ws_utf8_complete(&v),
             "a text message that is not UTF-8 was delivered");
       }
       if (ev.type == GHTTP_WS_EVENT_TEXT || ev.type == GHTTP_WS_EVENT_BINARY) {
-        REQUIRE(ev.data_len <= limits.max_message_bytes, "a message over the limit was delivered");
+        REQUIRE(elen <= limits.max_message_bytes, "a message over the limit was delivered");
         REQUIRE(ev.fragments >= 1 && ev.fragments <= limits.max_fragments, "fragment count out of range");
       }
       if (ev.type == GHTTP_WS_EVENT_CLOSE) {
@@ -201,9 +239,9 @@ inline WsFuzzRun ws_run(GHTTP_WsRole role, const GHTTP_WsLimits & limits,
       }
       if (echo) {
         if (ev.type == GHTTP_WS_EVENT_TEXT) {
-          note(ghttp_ws_conn_send_message(c, GHTTP_WS_MESSAGE_TEXT, ev.data, ev.data_len));
+          note(ghttp_ws_conn_send_message(c, GHTTP_WS_MESSAGE_TEXT, edata, elen));
         } else if (ev.type == GHTTP_WS_EVENT_BINARY) {
-          note(ghttp_ws_conn_send_message(c, GHTTP_WS_MESSAGE_BINARY, ev.data, ev.data_len));
+          note(ghttp_ws_conn_send_message(c, GHTTP_WS_MESSAGE_BINARY, edata, elen));
         } else if (ev.type == GHTTP_WS_EVENT_PING) {
           note(ghttp_ws_conn_send_ping(c, ev.data, ev.data_len));
         }

@@ -61,6 +61,7 @@ struct WsEv {
   bool compressed = false;
   uint32_t fragments = 0;
   uint8_t rsv = 0;
+  bool more = false;  // a part of a streamed message, and more follows
   bool operator==(const WsEv &) const = default;
 };
 
@@ -309,6 +310,7 @@ public:
         we.compressed = e.compressed != 0;
         we.fragments = e.fragments;
         we.rsv = e.rsv;
+        we.more = e.more != 0;
         run.events.push_back(we);
         // The documented loop takes the output after every event, and a Pong
         // not yet taken is replaced by the next Ping's, so take it here.

@@ -626,8 +626,9 @@ plant ws-staging-storage-kept src/http/ws_conn.c testWs_memory \
 
 plant ws-in-frame-header src/http/ws_conn.c testWs_conn \
   'WsConnInFrame.IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut' \
-  '  return c->hdr_have > 0 || c->in_state == IN_PAYLOAD;' \
-  '  return c->in_state == IN_PAYLOAD;'
+  '  return c->hdr_have > 0
+      || (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);' \
+  '  return (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);'
 
 plant ws-in-frame-after-failure src/http/ws_conn.c testWs_conn \
   'WsConnInFrame.IsFalseOnceTheConnectionHasFailedAndForANullConnection' \
@@ -657,6 +658,69 @@ plant ws-inflate-state-kept src/http/ws_deflate.c testWs_memory \
     d->dec = NULL;
     return GHTTP_OK;' \
   '    return from_gcomp(gcomp_decoder_reset(d->dec));'
+
+# Streaming delivery.
+plant ws-part-splits-codepoint src/http/ws_conn.c testWs_stream \
+  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt' \
+  '    while (k > 0 && (d[k] & 0xC0) == 0x80) {' \
+  '    while (k > 0 && 0) {'
+
+plant ws-part-larger-than-asked src/http/ws_conn.c testWs_stream \
+  'WsStream.EveryPartButTheLastIsNonemptyAndNoneIsLargerThanAsked' \
+  '  ev->data_len = k;
+  ev->more = 1;' \
+  '  ev->data_len = k + 1;
+  ev->more = 1;'
+
+plant ws-stream-total-from-buffer src/http/ws_conn.c testWs_stream \
+  'WsStream.TheMessageLimitIsTheWholeMessagesAndNotAParts' \
+  '    uint64_t have = c->in_message ? c->msg_total : 0;' \
+  '    uint64_t have = c->in_message ? ghttp_buffer_size(c->msg) : 0;'
+
+plant ws-stream-compressed-unbounded src/http/ws_conn.c testWs_stream \
+  'WsStream.ACompressedMessageThatInflatesHugelyIsHeldAPartAtATime' \
+  'c->stream_n ? (uint64_t)c->stream_n + 1 : 0,' \
+  '0,'
+
+plant ws-stream-pending-end-lost src/http/ws_conn.c testWs_stream \
+  'WsStream.AFrameThatEndsExactlyWhereAPartDoesIsStillEnded' \
+  '  while (i < len || (c->in_state == IN_PAYLOAD && c->payload_done == c->fh.payload_len)) {' \
+  '  while (i < len) {'
+
+plant ws-stream-lent-clears-all src/http/ws_conn.c testWs_stream \
+  'WsStream.ATextPartEndsAtACharacterAndTheOctetsOfTheNextStayForIt' \
+  '    ghttp_buffer_erase(c->msg, 0, c->lent_len);' \
+  '    ghttp_buffer_clear(c->msg);'
+
+plant ws-stream-midmessage-allowed src/http/ws_conn.c testWs_stream \
+  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage' \
+  'part_bytes > SIZE_MAX / 2 || c->in_message) {' \
+  'part_bytes > SIZE_MAX / 2) {'
+
+plant ws-stream-small-size-allowed src/http/ws_conn.c testWs_stream \
+  'WsStream.ASizeOfOneToThreeIsRefusedAndSoIsOneChosenInTheMiddleOfAMessage' \
+  '(part_bytes != 0 && part_bytes < 4)' \
+  '(0)'
+
+plant ws-stream-fragments-every-part src/http/ws_conn.c testWs_stream \
+  'WsStream.TheFramesAMessageArrivedInAreCountedOnTheLastPartOnly' \
+  '  ev->more = 1;
+  ev->compressed' \
+  '  ev->more = 1;
+  ev->fragments = c->msg_frames;
+  ev->compressed'
+
+plant ws-stream-input-recounted src/http/ws_deflate.c testWs_stream \
+  'WsStream.TheExpansionRatioIsTheSameWhenStreamingAsWhole' \
+  '  if (!d->resuming) {
+    d->in_total += n;' \
+  '  if (1) {
+    d->in_total += n;'
+
+plant ws-stream-in-frame-at-end src/http/ws_conn.c testWs_stream \
+  'WsStream.TheCodecIsInAFrameUntilItsLastOctetHasBeenTaken' \
+  '      || (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);' \
+  '      || c->in_state == IN_PAYLOAD;'
 
 plant ws-mask-offset-forgotten src/http/ws_conn.c testWs_split \
   'WsSplit.AValidStreamGivesTheSameAnswerCutAnywhereAtEitherRole' \

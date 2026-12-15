@@ -141,6 +141,19 @@ GHTTP_Result ghttp_ws_inflate_update(
     GHTTP_WsDeflate * d, const void * in, size_t n, GHTTP_Buffer * out);
 
 /**
+ * As ghttp_ws_inflate_update(), but stopping once @p out holds @p stop octets
+ * (0 for no stop), so that a caller that hands a message on in parts never
+ * holds more than a part. @p used is how much of @p in was taken. With
+ * @p more set the output stopped at the bound and there may be more: the
+ * caller takes what @p out holds and calls again with the rest of @p in (from
+ * `in + used`, possibly nothing) until @p more is not set, and the rest
+ * of @p in counts once however many calls it takes. The bounds, the ratio and
+ * the trailing octets are those of a call that does not stop.
+ */
+GHTTP_Result ghttp_ws_inflate_step(GHTTP_WsDeflate * d, const void * in,
+    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more);
+
+/**
  * End the message: supply the removed trailer and drain the decompressor. If
  * the message ended in a final block the decompressor starts afresh, which
  * ends any context takeover (documentation/permessage-deflate.md).

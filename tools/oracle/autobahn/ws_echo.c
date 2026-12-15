@@ -29,6 +29,11 @@
  *                                          getCaseCount, every case, then
  *                                          updateReports.
  *
+ * Either takes `--stream N` as its last arguments: messages are received in parts of
+ * at most N octets (ghttp_ws_conn_set_streaming()) and each part is sent back
+ * as one frame of the echoed message, so that the suite's cases run the
+ * streaming path and expect the same answers.
+ *
  * Everything about the protocol is this library's: the HTTP/1.1 parser and
  * writer for the opening handshake, ghttp_ws_server_handshake() or
  * ghttp_ws_client_handshake_create()/_finish(), and ghttp_ws_conn_* for the
@@ -79,6 +84,8 @@
 #define CLIENT_EOF_MS 5000
 
 #define BREAK_ECHO_ENV "GHOTI_WS_ECHO_BREAK"
+
+static size_t g_stream;  /* --stream N: the part size, 0 for whole messages */
 
 static void limits_for_autobahn(GHTTP_WsLimits * l) {
   ghttp_ws_limits_default(l);
@@ -211,7 +218,9 @@ static int on_event(Loop * lp, const GHTTP_WsEvent * ev) {
         /* The control: a wrong echo, which run.py must see as a failure. */
         type = GHTTP_WS_MESSAGE_BINARY;
       }
-      GHTTP_Result r = ghttp_ws_conn_send_message(lp->conn, type, ev->data, ev->data_len);
+      GHTTP_Result r = g_stream
+          ? ghttp_ws_conn_send_fragment(lp->conn, type, ev->data, ev->data_len, !ev->more)
+          : ghttp_ws_conn_send_message(lp->conn, type, ev->data, ev->data_len);
       if (r != GHTTP_OK) {
         fprintf(stderr, "ws_echo: send_message: %s\n", ghttp_result_string(r));
         lp->why = "send_message failed";
@@ -432,6 +441,9 @@ static void serve_one(int fd, int broken) {
   if (ghttp_ws_conn_create(NULL, GHTTP_WS_SERVER, &limits, &sr.negotiated, &conn) != GHTTP_OK) {
     goto done;
   }
+  if (g_stream && ghttp_ws_conn_set_streaming(conn, g_stream) != GHTTP_OK) {
+    goto done;
+  }
   Loop lp = {conn, fd, 1, broken, NULL, ""};
   run_loop(&lp, head + rest_off, rest_len);
   fd = lp.fd;
@@ -602,6 +614,10 @@ static int client_session(const char * host, const char * port, const char * tar
   if (ghttp_ws_conn_create(NULL, GHTTP_WS_CLIENT, &limits, &cr.negotiated, &conn) != GHTTP_OK) {
     goto done;
   }
+  /* The case count is one short message the program reads whole. */
+  if (g_stream && !capture && ghttp_ws_conn_set_streaming(conn, g_stream) != GHTTP_OK) {
+    goto done;
+  }
   Loop lp = {conn, fd, 0, 0, capture, ""};
   run_loop(&lp, head + rest_off, rest_len);
   fd = lp.fd;
@@ -657,12 +673,24 @@ static int do_client(const char * host, const char * port, const char * agent) {
 }
 
 int main(int argc, char ** argv) {
+  /* --stream N, last */
+  if (argc >= 3 && strcmp(argv[argc - 2], "--stream") == 0) {
+    char * end = NULL;
+    long n = strtol(argv[argc - 1], &end, 10);
+    if (*end || n < 4) {
+      fprintf(stderr, "ws_echo: --stream wants a part size of at least 4\n");
+      return 2;
+    }
+    g_stream = (size_t)n;
+    argc -= 2;
+  }
   if (argc >= 2 && strcmp(argv[1], "server") == 0 && argc <= 3) {
     return do_server(argc == 3 ? argv[2] : NULL);
   }
   if (argc == 5 && strcmp(argv[1], "client") == 0) {
     return do_client(argv[2], argv[3], argv[4]);
   }
-  fprintf(stderr, "usage: ws_echo server [port]\n       ws_echo client <host> <port> <agent>\n");
+  fprintf(stderr, "usage: ws_echo server [port] [--stream N]\n"
+                  "       ws_echo client <host> <port> <agent> [--stream N]\n");
   return 2;
 }

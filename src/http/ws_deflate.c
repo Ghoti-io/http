@@ -280,6 +280,7 @@ struct GHTTP_WsDeflate {
   // The message being inflated.
   uint64_t in_total;
   uint64_t out_total;
+  bool resuming;  // the last step stopped at its output bound, and its input was already counted
   bool stream_done;  // the decompressor saw a final block
   size_t final_extra;  // zero octets accepted after that block, this message
   bool limit_is_ratio;  // which limit the last GHTTP_ERR_LIMIT was
@@ -468,6 +469,7 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
 void ghttp_ws_inflate_begin(GHTTP_WsDeflate * d) {
   d->in_total = 0;
   d->out_total = 0;
+  d->resuming = false;
   d->stream_done = false;
   d->final_extra = 0;
 }
@@ -500,14 +502,20 @@ static bool ratio_binds(const GHTTP_WsDeflate * d) {
 }
 
 static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
-    size_t n, GHTTP_Buffer * out) {
+    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more) {
+  *used = 0;
+  *more = false;
   if (!d->dec) {
     GHTTP_Result r = make_decoder(d);
     if (r != GHTTP_OK) {
       return r;
     }
   }
-  d->in_total += n;
+  // What was offered counts once, however many steps it takes to take it.
+  if (!d->resuming) {
+    d->in_total += n;
+  }
+  d->resuming = false;
   gcomp_buffer_t src = {in, n, 0};
   uint8_t piece[PIECE];
   for (;;) {
@@ -520,6 +528,20 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
     // when it happens and costs nothing beyond that octet.
     uint64_t room = allow - d->out_total;
     size_t want = room >= sizeof(piece) ? sizeof(piece) : (size_t)room + 1;
+    if (stop) {
+      // The caller wants to see what has been made once @p out holds @p stop
+      // octets, and not to be handed more than that.
+      size_t have = ghttp_buffer_size(out);
+      if (have >= stop) {
+        d->resuming = true;
+        *used = src.used;
+        *more = true;
+        return GHTTP_OK;
+      }
+      if (stop - have < want) {
+        want = (size_t)(stop - have);
+      }
+    }
     gcomp_buffer_t dst = {piece, want, 0};
     size_t before = src.used;
     gcomp_status_t s = gcomp_decoder_update(d->dec, &src, &dst);
@@ -539,6 +561,7 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
       break;
     }
   }
+  *used = n;
   if (src.used < src.size) {
     // The decompressor stopped taking input with some left and nothing to
     // give: the stream ended in a final block, and this is what follows it.
@@ -555,13 +578,22 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
   return GHTTP_OK;
 }
 
+GHTTP_Result ghttp_ws_inflate_step(GHTTP_WsDeflate * d, const void * in,
+    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more) {
+  return inflate_piece(d, in, n, out, stop, used, more);
+}
+
 GHTTP_Result ghttp_ws_inflate_update(
     GHTTP_WsDeflate * d, const void * in, size_t n, GHTTP_Buffer * out) {
-  return inflate_piece(d, in, n, out);
+  size_t used;
+  bool more;
+  return inflate_piece(d, in, n, out, 0, &used, &more);
 }
 
 GHTTP_Result ghttp_ws_inflate_end(GHTTP_WsDeflate * d, GHTTP_Buffer * out) {
-  GHTTP_Result r = inflate_piece(d, TRAILER, sizeof(TRAILER), out);
+  size_t used;
+  bool more;
+  GHTTP_Result r = inflate_piece(d, TRAILER, sizeof(TRAILER), out, 0, &used, &more);
   bool final_block = false;
   if (r == GHTTP_ERR_CORRUPT && d->stream_done) {
     // The trailer was not needed: the message's last block was final. That is

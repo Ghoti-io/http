@@ -80,15 +80,25 @@ struct GHTTP_WsConn {
   uint8_t msg_rsv;
   uint32_t msg_frames;
   uint64_t msg_wire;     // compressed octets so far
+  uint64_t msg_total;    // octets of the message received, delivered or not (uncompressed messages)
   GHTTP_Buffer * msg;
   GHTTP_WsUtf8 utf8;
-  bool lent;             // msg is lent to the caller by the last event
+  bool lent;             // the first lent_len octets of msg are lent to the caller by the last event
+  size_t lent_len;
+
+  // Streaming delivery (ghttp_ws_conn_set_streaming()): 0 is whole messages.
+  // Otherwise msg never holds more than stream_n octets between calls, and a
+  // part is delivered when it would reach stream_n + 1.
+  size_t stream_n;
 
   // Compressed payload waits here until a whole PIECE of it has arrived, or
   // its frame ends, so that the decompressor is called on units of the stream
   // and not of the caller's reads (see on_payload()).
   uint8_t blk[PIECE];
   size_t blk_len;
+  size_t blk_off;        // how much of blk the decompressor has taken
+  bool inflating;        // the decompressor stopped at a part and has more of blk to take (streaming)
+  bool fe_pending;       // a frame's end waits for blk to be taken (streaming)
 
   // The control frame being read.
   uint8_t ctl[GHTTP_WS_MAX_CONTROL_PAYLOAD];
@@ -377,6 +387,14 @@ GHTTP_WsState ghttp_ws_conn_state(const GHTTP_WsConn * c) {
   return GHTTP_WS_STATE_OPEN;
 }
 
+GHTTP_Result ghttp_ws_conn_set_streaming(GHTTP_WsConn * c, size_t part_bytes) {
+  if (!c || (part_bytes != 0 && part_bytes < 4) || part_bytes > SIZE_MAX / 2 || c->in_message) {
+    return GHTTP_ERR_INVALID;
+  }
+  c->stream_n = part_bytes;
+  return GHTTP_OK;
+}
+
 int ghttp_ws_conn_in_frame(const GHTTP_WsConn * c) {
   if (!c || c->failed != GHTTP_OK) {
     return 0;
@@ -384,7 +402,8 @@ int ghttp_ws_conn_in_frame(const GHTTP_WsConn * c) {
   // A header is read an octet at a time into hdr, and a frame whose header is
   // complete is in its payload until its last octet; a frame with no payload
   // is complete with its header and never reaches IN_PAYLOAD.
-  return c->hdr_have > 0 || c->in_state == IN_PAYLOAD;
+  return c->hdr_have > 0
+      || (c->in_state == IN_PAYLOAD && c->payload_done < c->fh.payload_len);
 }
 
 int ghttp_ws_conn_deflate_active(const GHTTP_WsConn * c) {
@@ -505,7 +524,7 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
           "a compressed message is larger than the limit");
     }
   } else {
-    uint64_t have = c->in_message ? ghttp_buffer_size(c->msg) : 0;
+    uint64_t have = c->in_message ? c->msg_total : 0;
     uint64_t cap = c->limits.max_message_bytes;
     if (fh->payload_len > cap - (have < cap ? have : cap)) {
       return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
@@ -519,6 +538,11 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
     c->msg_rsv = (uint8_t)(bits & (GHTTP_WS_RSV2 | GHTTP_WS_RSV3));
     c->msg_frames = 0;
     c->msg_wire = 0;
+    c->msg_total = 0;
+    c->blk_len = 0;
+    c->blk_off = 0;
+    c->inflating = false;
+    c->fe_pending = false;
     ghttp_buffer_clear(c->msg);
     ghttp_ws_utf8_init(&c->utf8);
     if (c->msg_compressed) {
@@ -574,14 +598,29 @@ static GHTTP_Result check_new_text(GHTTP_WsConn * c, size_t before) {
   return check_text(c, (const uint8_t *)ghttp_buffer_data(c->msg) + before, now - before);
 }
 
-/** Decompress what has been gathered of the current frame, and check the text it made. */
-static GHTTP_Result inflate_gathered(GHTTP_WsConn * c) {
+/**
+ * Decompress what has been gathered of the current frame and not yet taken,
+ * and check the text it made. In streaming delivery the decompressor stops
+ * when the message buffer would pass a part, and @p part is set: the caller
+ * delivers that part and this is called again until it is not set.
+ */
+static GHTTP_Result inflate_gathered(GHTTP_WsConn * c, bool * part) {
   size_t before = ghttp_buffer_size(c->msg);
-  size_t n = c->blk_len;
-  c->blk_len = 0;
-  GHTTP_Result r = ghttp_ws_inflate_update(c->defl, c->blk, n, c->msg);
+  size_t used = 0;
+  bool more = false;
+  GHTTP_Result r = ghttp_ws_inflate_step(c->defl, c->blk + c->blk_off,
+      c->blk_len - c->blk_off, c->msg, c->stream_n ? (uint64_t)c->stream_n + 1 : 0,
+      &used, &more);
   if (r != GHTTP_OK) {
+    c->blk_len = c->blk_off = 0;
+    c->inflating = false;
     return inflate_failed(c, r);
+  }
+  c->blk_off += used;
+  *part = more;
+  c->inflating = more;
+  if (!more) {
+    c->blk_len = c->blk_off = 0;
   }
   return check_new_text(c, before);
 }
@@ -596,14 +635,29 @@ static GHTTP_Result inflate_gathered(GHTTP_WsConn * c) {
  * that is not UTF-8) comes first depends on where its calls end. So its calls
  * are made on units of the stream, PIECE octets of a frame's payload at a time
  * and the rest at the frame's end, and a read that ends elsewhere only waits.
+ *
+ * In streaming delivery a part may become ready part-way through the piece:
+ * then @p used is how much of it was taken, @p part is set, and the rest is
+ * offered again by the caller after the part has been delivered. The octets
+ * taken are the same however the input was cut, so the parts are too.
  */
-static GHTTP_Result on_payload(GHTTP_WsConn * c, const uint8_t * p, size_t n) {
+static GHTTP_Result on_payload(GHTTP_WsConn * c, const uint8_t * p, size_t n,
+    size_t * used, bool * part) {
+  *used = n;
+  *part = false;
   if (is_control(c->fh.opcode)) {
     memcpy(c->ctl + c->ctl_len, p, n);
     c->ctl_len += n;
     return GHTTP_OK;
   }
   if (!c->msg_compressed) {
+    if (c->stream_n) {
+      size_t room = c->stream_n + 1 - ghttp_buffer_size(c->msg);
+      if (n > room) {
+        n = room;
+        *used = n;
+      }
+    }
     GHTTP_Result r = check_text(c, p, n);
     if (r != GHTTP_OK) {
       return r;
@@ -611,21 +665,54 @@ static GHTTP_Result on_payload(GHTTP_WsConn * c, const uint8_t * p, size_t n) {
     if (ghttp_buffer_append(c->msg, p, n) != GHTTP_OK) {
       return fail_oom(c);
     }
+    c->msg_total += n;
+    *part = c->stream_n && ghttp_buffer_size(c->msg) > c->stream_n;
     return GHTTP_OK;
   }
-  while (n > 0) {
-    size_t take = PIECE - c->blk_len < n ? PIECE - c->blk_len : n;
-    memcpy(c->blk + c->blk_len, p, take);
+  size_t taken = 0;
+  while (taken < n) {
+    size_t take = PIECE - c->blk_len < n - taken ? PIECE - c->blk_len : n - taken;
+    memcpy(c->blk + c->blk_len, p + taken, take);
     c->blk_len += take;
-    p += take;
-    n -= take;
+    taken += take;
     if (c->blk_len == PIECE) {
-      GHTTP_Result r = inflate_gathered(c);
+      GHTTP_Result r = inflate_gathered(c, part);
       if (r != GHTTP_OK) {
         return r;
       }
+      if (*part) {
+        *used = taken;
+        return GHTTP_OK;
+      }
     }
   }
+  return GHTTP_OK;
+}
+
+/** Deliver the part the message buffer holds: its first stream_n octets, or fewer to end a code point. */
+static GHTTP_Result emit_part(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
+  const uint8_t * d = ghttp_buffer_data(c->msg);
+  size_t k = c->stream_n;
+  if (c->msg_opcode == GHTTP_WS_OP_TEXT) {
+    // The octet after the part decides: if it continues a character, the part
+    // ends before that character, whose first octet stays for the next part.
+    while (k > 0 && (d[k] & 0xC0) == 0x80) {
+      k--;
+    }
+    if (k == 0) {
+      return fail(c, GHTTP_ERR_INTERNAL, GHTTP_WS_CLOSE_INTERNAL_ERROR,
+          "no part of a text message ends at a character");
+    }
+  }
+  ev->type = c->msg_opcode == GHTTP_WS_OP_TEXT ? GHTTP_WS_EVENT_TEXT
+                                               : GHTTP_WS_EVENT_BINARY;
+  ev->data = d;
+  ev->data_len = k;
+  ev->more = 1;
+  ev->compressed = c->msg_compressed;
+  ev->rsv = c->msg_rsv;
+  c->lent = true;
+  c->lent_len = k;
   return GHTTP_OK;
 }
 
@@ -734,17 +821,8 @@ static GHTTP_Result on_control(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   return GHTTP_OK;
 }
 
-/** The last octet of a frame has been read. */
-static GHTTP_Result on_frame_end(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
-  if (is_control(c->fh.opcode)) {
-    return on_control(c, ev);
-  }
-  if (c->blk_len > 0) {
-    GHTTP_Result r = inflate_gathered(c);
-    if (r != GHTTP_OK) {
-      return r;
-    }
-  }
+/** The frame's payload is all taken: end the message, if this was its last frame, and report it. */
+static GHTTP_Result frame_end_tail(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   if (!c->fh.fin) {
     return GHTTP_OK;
   }
@@ -772,7 +850,51 @@ static GHTTP_Result on_frame_end(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   ev->fragments = c->msg_frames;
   ev->rsv = c->msg_rsv;
   c->lent = true;
+  c->lent_len = n;
   c->in_message = false;
+  return GHTTP_OK;
+}
+
+/** The last octet of a frame has been read. */
+static GHTTP_Result on_frame_end(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
+  if (is_control(c->fh.opcode)) {
+    return on_control(c, ev);
+  }
+  if (c->blk_len > 0) {
+    bool part = false;
+    GHTTP_Result r = inflate_gathered(c, &part);
+    if (r != GHTTP_OK) {
+      return r;
+    }
+    if (part) {
+      // The rest of the frame's data, and then its end, wait for the next call.
+      c->fe_pending = true;
+      return emit_part(c, ev);
+    }
+  }
+  return frame_end_tail(c, ev);
+}
+
+/**
+ * What a call begins with when the last one stopped short of a part's end: the
+ * decompressor's input that it has not taken, and then the end of the frame
+ * that waited for it. An event ends the call; the input is not looked at.
+ */
+static GHTTP_Result resume(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
+  while (c->inflating) {
+    bool part = false;
+    GHTTP_Result r = inflate_gathered(c, &part);
+    if (r != GHTTP_OK) {
+      return r;
+    }
+    if (part) {
+      return emit_part(c, ev);
+    }
+  }
+  if (c->fe_pending) {
+    c->fe_pending = false;
+    return frame_end_tail(c, ev);
+  }
   return GHTTP_OK;
 }
 
@@ -788,9 +910,12 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
     return c->failed;
   }
   if (c->lent) {
-    ghttp_buffer_clear(c->msg);
+    // What was lent is gone; what a streamed message has not yet delivered
+    // (the octets of a character that a part stopped short of) stays.
+    ghttp_buffer_erase(c->msg, 0, c->lent_len);
     ghttp_buffer_trim(c->msg, IDLE_KEEP);
     c->lent = false;
+    c->lent_len = 0;
   }
   if (c->close_received) {
     // The peer's Close ended what it may say: a frame, or any other octet, after
@@ -805,10 +930,15 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
     }
     return GHTTP_OK;
   }
+  GHTTP_Result r = resume(c, event);
+  if (r != GHTTP_OK || event->type != GHTTP_WS_EVENT_NEED_MORE) {
+    return r;
+  }
   const uint8_t * in = data;
   size_t i = 0;
-  while (i < len) {
-    GHTTP_Result r;
+  // A frame whose last octet a part ended is not over until its end is
+  // handled, which takes no input.
+  while (i < len || (c->in_state == IN_PAYLOAD && c->payload_done == c->fh.payload_len)) {
     bool frame_complete = false;
     if (c->in_state == IN_HEADER) {
       c->hdr[c->hdr_have++] = in[i++];
@@ -841,13 +971,19 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
         if (c->fh.masked) {
           ghttp_ws_mask(piece, k, c->fh.mask_key, c->payload_done);
         }
-        r = on_payload(c, piece, k);
-        i += k;
-        take -= k;
-        c->payload_done += k;
+        size_t used = k;
+        bool part = false;
+        r = on_payload(c, piece, k, &used, &part);
+        i += used;
+        take -= used;
+        c->payload_done += used;
         if (r != GHTTP_OK) {
           *consumed = i;
           return r;
+        }
+        if (part) {
+          *consumed = i;
+          return emit_part(c, event);
         }
       }
       frame_complete = c->payload_done == c->fh.payload_len;

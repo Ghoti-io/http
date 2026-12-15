@@ -66,6 +66,34 @@ negotiates it, `ws_conn.h` runs it with the deflate encoder and decoder of the
   asked; zlib widens 8 to 9 silently, which a decompressor with 15 bits does
   not notice.
 
+## Memory
+
+Compression is most of what a compressed connection holds. With `*_no_context_takeover` the
+named side's state is **freed after each message** and made again by the next,
+so an idle connection that agreed to it holds none; with takeover it is held
+for the connection's life, because the next message may refer to the last. The
+state is allocated through the connection's allocator (not the process's), so
+it is counted against and bounded by it.
+
+What one connection held after a message, measured by an allocator that
+counts (`tests/unit/test_ws_memory.cpp` prints the table), at the window sizes
+that can be negotiated, with takeover; the decompressor always uses a 15-bit
+window, so its figure does not move:
+
+| window bits | compressor (send) | decompressor (receive) |
+|---|---|---|
+| 8 | 166,031 | 46,496 |
+| 9 | 169,359 | 46,496 |
+| 10 | 176,015 | 46,496 |
+| 11 | 189,327 | 46,496 |
+| 12 | 215,951 | 46,496 |
+| 13 | 277,391 | 46,496 |
+| 14 | 417,225 | 46,496 |
+| 15 | 761,289 | 46,496 |
+
+With no context takeover, in both directions, the figure after a message is
+that of a connection that never compressed.
+
 ## Bounds (this library's addition)
 
 Decompression is where a small message becomes a large one, so it is bounded

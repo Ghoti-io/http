@@ -60,7 +60,8 @@
  * on the octets as they arrive, so an invalid message is refused at the
  * octet and not at its end. The size of a message is capped by
  * GHTTP_WsLimits::max_message_bytes after decompression. A message larger
- * than that cannot be received: this codec has no streaming delivery.
+ * than that cannot be received, whether it is delivered whole or in parts
+ * (ghttp_ws_conn_set_streaming()).
  *
  * ### Errors and closing
  *
@@ -162,7 +163,9 @@ typedef struct GHTTP_WsEvent {
   int compressed;        ///< TEXT, BINARY: the message arrived compressed.
   uint32_t fragments;    ///< TEXT, BINARY: the frames it arrived in.
   uint8_t rsv;           ///< TEXT, BINARY: the RSV2 and RSV3 bits of its first frame, as an extension claimed them.
-  uint64_t reserved[4];
+  int more;              ///< TEXT, BINARY: a part of a streamed message, and more of it follows (see ghttp_ws_conn_set_streaming()). Always 0 for whole messages.
+  uint32_t reserved32;
+  uint64_t reserved[3];
 } GHTTP_WsEvent;
 
 /** Where the closing handshake stands. */
@@ -205,6 +208,43 @@ GHTTP_API void ghttp_ws_conn_destroy(GHTTP_WsConn * conn);
  */
 GHTTP_API void ghttp_ws_conn_set_random(
     GHTTP_WsConn * conn, GHTTP_WsRandomFn fn, void * ctx);
+
+/**
+ * Deliver messages in parts of at most @p part_bytes octets, and so hold at
+ * most that much of a message, instead of whole.
+ *
+ * With 0, the default, a message is one event when its last frame has been
+ * read, and the codec holds all of it, up to GHTTP_WsLimits::max_message_bytes.
+ * With a part size, a TEXT or BINARY event carries the next part of the
+ * message and GHTTP_WsEvent::more says whether another follows; the last part
+ * has `more` 0 and is the one that carries `fragments`. The parts joined are
+ * the message. Every part but the last is nonempty, no part is larger than
+ * @p part_bytes, and a part of a text message ends at the end of a character,
+ * so is valid UTF-8 on its own (a part may therefore be up to three octets
+ * short of @p part_bytes). A text message is still checked as it arrives, so
+ * a part is never delivered that a later octet could make invalid, and an
+ * invalid message is refused at the octet whether or not its earlier parts
+ * have gone to the caller. The message's size limit applies to the whole
+ * message, not to a part.
+ *
+ * Where the parts end depends on the octets of the message and on this size,
+ * and not on how the input was cut into calls to ghttp_ws_conn_feed(). The
+ * messages that arrive compressed are decompressed a part at a time: what the
+ * codec holds is a part, the decompressor's state, and one unit of input.
+ * A call that returns a part may not have taken all it was offered; the
+ * caller offers the rest again, as it does for any event.
+ *
+ * Control frames between the frames of a message are reported between its
+ * parts as they always are. A Close that arrives inside a message ends the
+ * message: the parts already delivered are not retracted and no last part
+ * follows, so a caller that must have whole messages takes them whole.
+ *
+ * @param part_bytes 0, or at least 4 (the longest UTF-8 character, so that a
+ *   part of a text message can always end at one).
+ * @return GHTTP_OK; GHTTP_ERR_INVALID for a NULL connection, 1 to 3 or a size
+ *   so large that one more than it cannot be held, or a message being in progress.
+ */
+GHTTP_API GHTTP_Result ghttp_ws_conn_set_streaming(GHTTP_WsConn * conn, size_t part_bytes);
 
 /**
  * Messages shorter than this are sent uncompressed when permessage-deflate is
@@ -267,6 +307,10 @@ GHTTP_API int ghttp_ws_conn_deflate_active(const GHTTP_WsConn * conn);
  * long frame is a peer holding the connection) asks this after every feed,
  * and starts that clock when the answer becomes 1 and stops it when it
  * becomes 0. The answer is the same however the input was cut.
+ *
+ * When a part of a streamed message is reported with the frame's last octet,
+ * the frame is over as far as the peer is concerned: this is 0 although the
+ * codec has its end still to handle on the next call.
  */
 GHTTP_API int ghttp_ws_conn_in_frame(const GHTTP_WsConn * conn);
 

@@ -69,6 +69,25 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   REQUIRE(whole.code == bytes.code, "close code depends on byte-wise split");
   REQUIRE(whole.transcript == bytes.transcript, "events depend on byte-wise split");
   REQUIRE(whole.output == bytes.output, "output depends on byte-wise split");
+  // Delivered in parts, the same messages come out, and the same error ends
+  // them, whatever the part size and however the input was cut.
+  size_t part = 4 + static_cast<size_t>(split_seed % 29);
+  fuzz::WsFuzzRun streamed = fuzz::ws_run(role, limits, neg, {input}, nullptr, echo, part);
+  fuzz::WsFuzzRun streamed_bytes = [&] {
+    std::vector<std::string> v;
+    for (char c : input) {
+      v.emplace_back(1, c);
+    }
+    return fuzz::ws_run(role, limits, neg, v, nullptr, echo, part);
+  }();
+  fuzz::WsFuzzRun streamed_random = fuzz::ws_run(role, limits, neg, fuzz::random_pieces(input, split_seed ^ 0x5a),
+      nullptr, echo, part);
+  for (const fuzz::WsFuzzRun * st : {&streamed, &streamed_bytes, &streamed_random}) {
+    REQUIRE(st->result == whole.result, "result depends on streaming");
+    REQUIRE(st->code == whole.code, "close code depends on streaming");
+    REQUIRE(st->transcript == whole.transcript, "messages depend on streaming");
+    REQUIRE(st->output == whole.output, "output depends on streaming");
+  }
   REQUIRE(whole.result == random.result, "result depends on random split");
   REQUIRE(whole.code == random.code, "close code depends on random split");
   REQUIRE(whole.transcript == random.transcript, "events depend on random split");
