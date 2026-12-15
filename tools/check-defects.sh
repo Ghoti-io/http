@@ -640,6 +640,24 @@ plant ws-in-frame-after-failure src/http/ws_conn.c testWs_conn \
   }
   // A header is read an octet'
 
+plant ws-deflate-kept src/http/ws_deflate.c testWs_memory \
+  'WsMemoryDeflate.AConnectionThatAgreedNoContextTakeoverHoldsNoCompressionStateBetweenMessages' \
+  '    gcomp_encoder_destroy(d->enc);
+    d->enc = NULL;
+  }
+  return GHTTP_OK;' \
+  '    GHTTP_Result r = from_gcomp(gcomp_encoder_reset(d->enc));
+    return r == GHTTP_OK ? prime_encoder(d) : r;
+  }
+  return GHTTP_OK;'
+
+plant ws-inflate-state-kept src/http/ws_deflate.c testWs_memory \
+  'WsMemoryDeflate.EachDirectionIsFreedByItsOwnAgreement' \
+  '    gcomp_decoder_destroy(d->dec);
+    d->dec = NULL;
+    return GHTTP_OK;' \
+  '    return from_gcomp(gcomp_decoder_reset(d->dec));'
+
 plant ws-mask-offset-forgotten src/http/ws_conn.c testWs_split \
   'WsSplit.AValidStreamGivesTheSameAnswerCutAnywhereAtEitherRole' \
   '          ghttp_ws_mask(piece, k, c->fh.mask_key, c->payload_done);' \

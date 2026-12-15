@@ -27,6 +27,7 @@
  */
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -192,6 +193,141 @@ TEST(WsMemory, TheCompressorsStagingStorageIsGivenBackAfterALargeSend) {
   size_t small = held_after("hello");
   size_t large = held_after(noise);
   EXPECT_LT(large, small + 70000u);
+}
+
+// ---- Compression state is held for a message, or for the connection --------------------------------------
+
+namespace {
+
+/** A compressible message a client could send. */
+std::string prose(size_t n) {
+  std::string s;
+  const char * w[] = {"the ", "quick ", "brown ", "fox ", "jumps ", "over ", "lazy ", "dogs "};
+  uint32_t x = 7;
+  while (s.size() < n) {
+    x = x * 1664525u + 1013904223u;
+    s += w[(x >> 24) & 7];
+  }
+  s.resize(n);
+  return s;
+}
+
+/** What a client in @p neg puts on the wire for one compressed text message. */
+std::string client_sends(const GHTTP_WsNegotiated & neg, const std::string & message, int times = 1) {
+  WsSide client(GHTTP_WS_CLIENT, nullptr, &neg);
+  std::string wire;
+  for (int i = 0; i < times; i++) {
+    EXPECT_EQ(ghttp_ws_conn_send_message(client.get(), GHTTP_WS_MESSAGE_TEXT, message.data(), message.size()), GHTTP_OK);
+    wire += client.take_output();
+  }
+  return wire;
+}
+
+/** Bytes a server holds beyond an unused connection's, after sending @p times messages. */
+size_t held_after_sending(const GHTTP_WsNegotiated & neg, int times) {
+  TrackingAllocator a;
+  WsSide s(GHTTP_WS_SERVER, nullptr, &neg, a.get());
+  size_t base = a.live_bytes();
+  std::string m = prose(2000);
+  for (int i = 0; i < times; i++) {
+    EXPECT_EQ(ghttp_ws_conn_send_message(s.get(), GHTTP_WS_MESSAGE_TEXT, m.data(), m.size()), GHTTP_OK);
+    (void)s.take_output();
+  }
+  return a.live_bytes() - base;
+}
+
+/** Bytes a server holds beyond an unused connection's, after receiving @p times messages. */
+size_t held_after_receiving(const GHTTP_WsNegotiated & neg, int times) {
+  std::string wire = client_sends(neg, prose(2000), times);
+  TrackingAllocator a;
+  WsSide s(GHTTP_WS_SERVER, nullptr, &neg, a.get());
+  size_t base = a.live_bytes();
+  WsRun r = s.feed(wire);
+  EXPECT_EQ(r.events.size(), static_cast<size_t>(times));
+  // The delivered message is lent until the next feed.
+  EXPECT_EQ(s.feed("").result, GHTTP_OK);
+  return a.live_bytes() - base;
+}
+
+constexpr size_t kIdleBound = 16 * 1024;  // what an idle connection may hold: its buffers, and nothing of a compressor
+
+}  // namespace
+
+TEST(WsMemoryDeflate, AConnectionThatAgreedNoContextTakeoverHoldsNoCompressionStateBetweenMessages) {
+  GHTTP_WsNegotiated neg = ws_deflate_negotiated(true, true);
+  for (int times : {1, 2, 5}) {
+    EXPECT_LT(held_after_sending(neg, times), kIdleBound) << "sent " << times;
+    EXPECT_LT(held_after_receiving(neg, times), kIdleBound) << "received " << times;
+  }
+}
+
+TEST(WsMemoryDeflate, AConnectionThatTakesContextOverKeepsItForTheConnectionsLife) {
+  GHTTP_WsNegotiated neg = ws_deflate_negotiated(false, false);
+  EXPECT_GT(held_after_sending(neg, 1), 2 * kIdleBound);
+  EXPECT_GT(held_after_receiving(neg, 1), 2 * kIdleBound);
+  // And what it keeps is the same after many messages as after one.
+  EXPECT_LT(held_after_sending(neg, 6), held_after_sending(neg, 1) + kIdleBound);
+}
+
+TEST(WsMemoryDeflate, EachDirectionIsFreedByItsOwnAgreement) {
+  // server_no_context_takeover governs what the server sends,
+  // client_no_context_takeover what it receives.
+  {
+    GHTTP_WsNegotiated neg = ws_deflate_negotiated(true, false);
+    EXPECT_LT(held_after_sending(neg, 3), kIdleBound);
+    EXPECT_GT(held_after_receiving(neg, 3), 2 * kIdleBound);
+  }
+  {
+    GHTTP_WsNegotiated neg = ws_deflate_negotiated(false, true);
+    EXPECT_GT(held_after_sending(neg, 3), 2 * kIdleBound);
+    EXPECT_LT(held_after_receiving(neg, 3), kIdleBound);
+  }
+}
+
+TEST(WsMemoryDeflate, MessagesStillRoundTripWhenTheStateIsMadeAgainForEach) {
+  GHTTP_WsNegotiated neg = ws_deflate_negotiated(true, true);
+  std::string m = prose(5000);
+  WsSide server(GHTTP_WS_SERVER, nullptr, &neg);
+  WsRun r = server.feed(client_sends(neg, m, 4));
+  ASSERT_EQ(r.events.size(), 4u);
+  for (auto & e : r.events) {
+    EXPECT_EQ(e.data, m);
+    EXPECT_TRUE(e.compressed);
+  }
+}
+
+TEST(WsMemoryDeflate, TheStateOfAMessageInProgressIsHeldUntilItsLastFrame) {
+  GHTTP_WsNegotiated neg = ws_deflate_negotiated(true, true);
+  TrackingAllocator a;
+  WsSide s(GHTTP_WS_SERVER, nullptr, &neg, a.get());
+  size_t base = a.live_bytes();
+  std::string part = prose(1000);
+  ASSERT_EQ(ghttp_ws_conn_send_fragment(s.get(), GHTTP_WS_MESSAGE_TEXT, part.data(), part.size(), 0), GHTTP_OK);
+  (void)s.take_output();
+  EXPECT_GT(a.live_bytes() - base, 2 * kIdleBound);
+  ASSERT_EQ(ghttp_ws_conn_send_fragment(s.get(), GHTTP_WS_MESSAGE_TEXT, part.data(), part.size(), 1), GHTTP_OK);
+  (void)s.take_output();
+  EXPECT_LT(a.live_bytes() - base, kIdleBound);
+}
+
+TEST(WsMemoryDeflate, TheBytesHeldPerWindowSizeAreBoundedAndGrowWithTheWindow) {
+  // The table design documents: what one connection holds for the compressor
+  // it sends with, and for the decompressor it receives with (whose window is
+  // 15 bits whatever was agreed), after a message, for each window size.
+  size_t previous = 0;
+  for (int bits = 8; bits <= 15; bits++) {
+    GHTTP_WsNegotiated keep = ws_deflate_negotiated(false, false, bits, bits);
+    size_t send_held = held_after_sending(keep, 1);
+    size_t recv_held = held_after_receiving(keep, 1);
+    std::printf("memory-table: window_bits=%d takeover send=%zu receive=%zu\n", bits, send_held, recv_held);
+    EXPECT_GE(send_held, previous) << bits;
+    previous = send_held;
+    EXPECT_LT(send_held, 2u << 20) << bits;
+    EXPECT_LT(recv_held, 2u << 20) << bits;
+    GHTTP_WsNegotiated drop = ws_deflate_negotiated(true, true, bits, bits);
+    EXPECT_LT(held_after_sending(drop, 1), kIdleBound) << bits;
+    EXPECT_LT(held_after_receiving(drop, 1), kIdleBound) << bits;
+  }
 }
 
 int main(int argc, char ** argv) {

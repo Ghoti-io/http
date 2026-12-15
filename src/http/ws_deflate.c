@@ -35,6 +35,7 @@
 #include "ws_internal.h"
 #include <ghoti.io/compress/errors.h>
 #include <ghoti.io/compress/options.h>
+#include <ghoti.io/compress/deflate.h>
 #include <ghoti.io/compress/registry.h>
 #include <ghoti.io/compress/stream.h>
 #include <ghoti.io/cutil/allocator.h>
@@ -269,6 +270,11 @@ struct GHTTP_WsDeflate {
   bool dec_reset;
   uint64_t max_message;
   uint64_t max_ratio;
+  // The compressor's own registry, made with the connection's allocator: a
+  // compressor takes its storage from its registry's allocator, so with the
+  // process's registry what a connection holds for compression would be
+  // outside the connection's allocator, uncounted by it and unbounded by it.
+  gcomp_registry_t * registry;
   gcomp_encoder_t * enc;
   gcomp_decoder_t * dec;
   // The message being inflated.
@@ -279,6 +285,7 @@ struct GHTTP_WsDeflate {
   bool limit_is_ratio;  // which limit the last GHTTP_ERR_LIMIT was
 };
 
+static GHTTP_Result from_gcomp(gcomp_status_t s);
 GHTTP_Result ghttp_ws_deflate_open(const GHTTP_Allocator * allocator,
     unsigned enc_window_bits, bool enc_reset, bool dec_reset,
     uint64_t max_message, uint64_t max_ratio, GHTTP_WsDeflate ** out) {
@@ -298,6 +305,14 @@ GHTTP_Result ghttp_ws_deflate_open(const GHTTP_Allocator * allocator,
   d->dec_reset = dec_reset;
   d->max_message = max_message;
   d->max_ratio = max_ratio;
+  gcomp_status_t s = gcomp_registry_create((void *)allocator, &d->registry);
+  if (s == GCOMP_OK) {
+    s = gcomp_method_deflate_register(d->registry);
+  }
+  if (s != GCOMP_OK) {
+    ghttp_ws_deflate_close(d);
+    return from_gcomp(s);
+  }
   *out = d;
   return GHTTP_OK;
 }
@@ -308,6 +323,7 @@ void ghttp_ws_deflate_close(GHTTP_WsDeflate * d) {
   }
   gcomp_encoder_destroy(d->enc);
   gcomp_decoder_destroy(d->dec);
+  gcomp_registry_destroy(d->registry);
   gcu_allocator_free(d->allocator, d);
 }
 
@@ -355,7 +371,7 @@ static GHTTP_Result make_encoder(GHTTP_WsDeflate * d) {
   }
   gcomp_status_t s = gcomp_options_set_uint64(o, "deflate.window_bits", d->enc_window_bits);
   if (s == GCOMP_OK) {
-    s = gcomp_encoder_create(gcomp_registry_default(), "deflate", o, &d->enc);
+    s = gcomp_encoder_create(d->registry, "deflate", o, &d->enc);
   }
   gcomp_options_destroy(o);
   GHTTP_Result made = from_gcomp(s);
@@ -376,7 +392,7 @@ static GHTTP_Result make_decoder(GHTTP_WsDeflate * d) {
     s = gcomp_options_set_uint64(o, "limits.max_expansion_ratio", 0);
   }
   if (s == GCOMP_OK) {
-    s = gcomp_decoder_create(gcomp_registry_default(), "deflate", o, &d->dec);
+    s = gcomp_decoder_create(d->registry, "deflate", o, &d->dec);
   }
   gcomp_options_destroy(o);
   return from_gcomp(s);
@@ -439,8 +455,12 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
   }
   ghttp_buffer_truncate(out, total - sizeof(TRAILER));
   if (d->enc_reset) {
-    GHTTP_Result r = from_gcomp(gcomp_encoder_reset(d->enc));
-    return r == GHTTP_OK ? prime_encoder(d) : r;
+    // RFC 7692 section 7.1.1.1: nothing of this message is referred to by the
+    // next, so the compressor's state, which is most of what a compressed
+    // connection holds, is freed here and made again if another message
+    // is sent, and an idle connection holds none of it.
+    gcomp_encoder_destroy(d->enc);
+    d->enc = NULL;
   }
   return GHTTP_OK;
 }
@@ -572,7 +592,13 @@ GHTTP_Result ghttp_ws_inflate_end(GHTTP_WsDeflate * d, GHTTP_Buffer * out) {
       return GHTTP_ERR_CORRUPT;
     }
   }
-  if (final_block || d->dec_reset) {
+  if (d->dec_reset) {
+    // As for the compressor: no context is taken over, so none is kept.
+    gcomp_decoder_destroy(d->dec);
+    d->dec = NULL;
+    return GHTTP_OK;
+  }
+  if (final_block) {
     return from_gcomp(gcomp_decoder_reset(d->dec));
   }
   return GHTTP_OK;
