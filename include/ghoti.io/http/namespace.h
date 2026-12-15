@@ -315,6 +315,7 @@
 #define ghttp_ws_conn_destroy GHOTIIO_HTTP(ghttp_ws_conn_destroy)
 #define ghttp_ws_conn_error GHOTIIO_HTTP(ghttp_ws_conn_error)
 #define ghttp_ws_conn_feed GHOTIIO_HTTP(ghttp_ws_conn_feed)
+#define ghttp_ws_conn_in_frame GHOTIIO_HTTP(ghttp_ws_conn_in_frame)
 #define ghttp_ws_conn_finish GHOTIIO_HTTP(ghttp_ws_conn_finish)
 #define ghttp_ws_conn_output GHOTIIO_HTTP(ghttp_ws_conn_output)
 #define ghttp_ws_conn_output_consume GHOTIIO_HTTP(ghttp_ws_conn_output_consume)

@@ -255,6 +255,21 @@ GHTTP_API GHTTP_WsState ghttp_ws_conn_state(const GHTTP_WsConn * conn);
 /** Whether permessage-deflate is in use on this connection. */
 GHTTP_API int ghttp_ws_conn_deflate_active(const GHTTP_WsConn * conn);
 
+/**
+ * Whether octets of a frame, header or payload, have been consumed and the
+ * frame is not complete: 0 before the first octet of a frame and after the
+ * last, whatever came before it, and once the connection has failed.
+ *
+ * A fragmented message completes frames that report no event, and a frame
+ * that completes is not followed by one that has begun, so the events cannot
+ * say where a frame starts or ends; this can. A caller that holds a peer to
+ * a clock for the frame it is in the middle of (one octet a second inside a
+ * long frame is a peer holding the connection) asks this after every feed,
+ * and starts that clock when the answer becomes 1 and stops it when it
+ * becomes 0. The answer is the same however the input was cut.
+ */
+GHTTP_API int ghttp_ws_conn_in_frame(const GHTTP_WsConn * conn);
+
 /** The clock: milliseconds from any fixed starting point. Renews the per-interval count. */
 GHTTP_API void ghttp_ws_conn_tick(GHTTP_WsConn * conn, uint64_t now_ms);
 

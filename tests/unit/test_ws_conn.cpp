@@ -1172,6 +1172,88 @@ TEST(WsLimitsConn, TheMessageLimitIsEnforcedOnABytewiseFeedToo) {
   expect_failed(r, GHTTP_ERR_LIMIT, 1009, "bytewise");
 }
 
+// ---- Where a frame is -----------------------------------------------------------------------------
+
+namespace {
+
+/** The stream's frame boundaries: the offsets strictly inside some frame. */
+std::vector<bool> inside_frame(const std::vector<std::string> & frames) {
+  std::vector<bool> inside;
+  inside.push_back(false);  // before the first octet
+  for (auto & f : frames) {
+    for (size_t k = 1; k < f.size(); k++) inside.push_back(true);
+    inside.push_back(false);  // after the last
+  }
+  return inside;
+}
+
+}  // namespace
+
+TEST(WsConnInFrame, IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut) {
+  // Short and long headers, a masked key, an empty payload, a fragmented
+  // message whose first frame reports no event, control frames, and a Close.
+  std::vector<std::string> frames = {
+      text("hello"), wsf(9, ""), fragment(2, std::string(300, 'x'), false),
+      ping("p"), fragment(0, "tail", true), text(""),
+      wsf(1, std::string(70000, 'y')), close_frame(1000, "bye")};
+  std::vector<bool> inside = inside_frame(frames);
+  std::string all;
+  for (auto & f : frames) all += f;
+  GHTTP_WsLimits lim;
+  ghttp_ws_limits_default(&lim);
+  lim.max_frame_payload = lim.max_message_bytes = 1 << 20;
+  WsSide s(GHTTP_WS_SERVER, &lim);
+  EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()), 0);
+  for (size_t i = 0; i < all.size(); i++) {
+    size_t used = 0;
+    GHTTP_WsEvent e;
+    ASSERT_EQ(ghttp_ws_conn_feed(s.get(), all.data() + i, 1, &used, &e), GHTTP_OK) << i;
+    ASSERT_EQ(used, 1u);
+    EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()) != 0, bool(inside[i + 1])) << "after octet " << i;
+    s.take_output();
+  }
+}
+
+TEST(WsConnInFrame, DoesNotDependOnHowTheInputWasCut) {
+  std::vector<std::string> frames = {text("hello"), fragment(2, std::string(300, 'x'), false),
+      fragment(0, "tail", true), ping("p")};
+  std::string all;
+  for (auto & f : frames) all += f;
+  for (size_t cut : {1u, 2u, 3u, 7u, 50u}) {
+    WsSide s(GHTTP_WS_SERVER);
+    size_t off = 0;
+    while (off < all.size()) {
+      size_t n = std::min<size_t>(cut, all.size() - off);
+      size_t pos = 0;
+      for (;;) {
+        size_t used = 0;
+        GHTTP_WsEvent e;
+        ASSERT_EQ(ghttp_ws_conn_feed(s.get(), all.data() + off + pos, n - pos, &used, &e), GHTTP_OK);
+        pos += used;
+        if (e.type == GHTTP_WS_EVENT_NEED_MORE) break;
+      }
+      off += n;
+      // The stream's boundaries are fixed, so whether the stream is inside a
+      // frame at this offset is a function of the offset alone.
+      std::vector<bool> inside = inside_frame(frames);
+      EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()) != 0, bool(inside[off])) << "cut " << cut << " offset " << off;
+      s.take_output();
+    }
+  }
+}
+
+TEST(WsConnInFrame, IsFalseOnceTheConnectionHasFailedAndForANullConnection) {
+  WsSide s(GHTTP_WS_SERVER);
+  // A reserved opcode is refused at the first octet of the header, which
+  // leaves that octet read and the connection failed.
+  const uint8_t bad[] = {0x83};
+  size_t used = 0;
+  GHTTP_WsEvent e;
+  EXPECT_NE(ghttp_ws_conn_feed(s.get(), bad, 1, &used, &e), GHTTP_OK);
+  EXPECT_EQ(ghttp_ws_conn_in_frame(s.get()), 0);
+  EXPECT_EQ(ghttp_ws_conn_in_frame(nullptr), 0);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

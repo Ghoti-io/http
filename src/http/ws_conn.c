@@ -377,6 +377,16 @@ GHTTP_WsState ghttp_ws_conn_state(const GHTTP_WsConn * c) {
   return GHTTP_WS_STATE_OPEN;
 }
 
+int ghttp_ws_conn_in_frame(const GHTTP_WsConn * c) {
+  if (!c || c->failed != GHTTP_OK) {
+    return 0;
+  }
+  // A header is read an octet at a time into hdr, and a frame whose header is
+  // complete is in its payload until its last octet; a frame with no payload
+  // is complete with its header and never reaches IN_PAYLOAD.
+  return c->hdr_have > 0 || c->in_state == IN_PAYLOAD;
+}
+
 int ghttp_ws_conn_deflate_active(const GHTTP_WsConn * c) {
   return c && c->neg.deflate;
 }

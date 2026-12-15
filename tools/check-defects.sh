@@ -624,6 +624,22 @@ plant ws-staging-storage-kept src/http/ws_conn.c testWs_memory \
   '  ghttp_buffer_trim(c->scratch, IDLE_KEEP);' \
   '  // PLANTED: the staging buffer keeps its storage'
 
+plant ws-in-frame-header src/http/ws_conn.c testWs_conn \
+  'WsConnInFrame.IsTrueExactlyBetweenTheFirstAndLastOctetsOfAFrameAtEveryCut' \
+  '  return c->hdr_have > 0 || c->in_state == IN_PAYLOAD;' \
+  '  return c->in_state == IN_PAYLOAD;'
+
+plant ws-in-frame-after-failure src/http/ws_conn.c testWs_conn \
+  'WsConnInFrame.IsFalseOnceTheConnectionHasFailedAndForANullConnection' \
+  '  if (!c || c->failed != GHTTP_OK) {
+    return 0;
+  }
+  // A header is read an octet' \
+  '  if (!c) {
+    return 0;
+  }
+  // A header is read an octet'
+
 plant ws-mask-offset-forgotten src/http/ws_conn.c testWs_split \
   'WsSplit.AValidStreamGivesTheSameAnswerCutAnywhereAtEitherRole' \
   '          ghttp_ws_mask(piece, k, c->fh.mask_key, c->payload_done);' \
