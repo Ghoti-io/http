@@ -234,7 +234,13 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
           + " w" + std::to_string(ev.increment) + "\n";
       switch (ev.type) {
         case GHTTP_H2_EVENT_HEADERS:
-          if (role == GHTTP_H2_SERVER) {
+          if (role == GHTTP_H2_SERVER && ev.header_list_too_large) {
+            // No request is kept for it; answered as a server that does not
+            // read it would, with a reset the peer provoked.
+            REQUIRE(ghttp_h2_conn_request(c) == nullptr, "an oversize request is readable");
+            t += "TOOLARGE\n";
+            note(ghttp_h2_conn_refuse_stream(c, ev.stream_id, GHTTP_H2_ENHANCE_YOUR_CALM));
+          } else if (role == GHTTP_H2_SERVER) {
             const GHTTP_Request * q = ghttp_h2_conn_request(c);
             t += std::string("REQ ") + ghttp_request_method(q) + " " + ghttp_request_target(q) + "\n";
             put_h2_fields(t, ghttp_request_headers_const(q));

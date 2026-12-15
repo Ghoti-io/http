@@ -210,7 +210,12 @@ request, on a connection that carries many others. Ending the connection for it
 loses them all.
 
 **Provided.** The decoder goes on to the end of the block and keeps its table
-exact, and the connection reports a stream error ENHANCE_YOUR_CALM.
+exact. In a response or a trailer section the connection reports a stream error
+ENHANCE_YOUR_CALM. A server's request is different: the stream is opened and
+reported with `header_list_too_large` set, nothing of the request is kept
+(`ghttp_h2_conn_request()` returns NULL), and the caller answers it with a 431
+(RFC 9110 section 5.4) and resets the stream if the request is not complete.
+What the caller answers it counts, as it counts any refusal.
 
 **Decisions.**
 

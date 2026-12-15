@@ -331,6 +331,13 @@ plant h2-oversize-counted-by-codec src/http/h2conn.c testH2conn \
       }
 '
 
+plant h2-oversize-leaves-earlier-request src/http/h2conn.c testH2conn \
+  'H2HeaderLimits.AnOversizeRequestLeavesNothingOfAnEarlierOneReadable' \
+  '      c->req_withheld = true;
+' \
+  '      c->req_withheld = false;
+'
+
 plant h2-flow-control-off-by-one src/http/h2conn.c testH2conn \
   'H2FlowReceive.DataBeyondTheConnectionWindowIsAConnectionError' \
   '  if ((int64_t)len > c->recv_window) {

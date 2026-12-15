@@ -115,6 +115,7 @@ struct GHTTP_H2Conn {
   GHTTP_Headers * list;       // the decoded list, until the next decode
   GHTTP_Headers * send_list;  // what is about to be encoded
   GHTTP_Request * req;
+  bool req_withheld;          // the last HEADERS opened an oversize request: none is kept
   GHTTP_Response * resp;
   GHTTP_Headers * trailers;
   GHTTP_H2MsgInfo info;
@@ -1015,6 +1016,9 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
       // Section 10.5.1 lets the server answer 431, and RFC 9110 section 5.4
       // asks for an answer: the stream is opened with nothing of the request
       // kept, and the caller answers it.
+      // Whatever an earlier request left in the object is withheld, so that
+      // nothing of another stream's is read.
+      c->req_withheld = true;
       if (streams_reserve(c) != GHTTP_OK) {
         return oom(c);
       }
@@ -1029,6 +1033,7 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
       c->ev.header_list_too_large = 1;
       return GHTTP_OK;
     }
+    c->req_withheld = false;
     GHTTP_H2MsgInfo info;
     // A :protocol is allowed when this server has said so in its SETTINGS
     // (RFC 8441 section 4); the client may use it as soon as it has read them.
@@ -1725,7 +1730,7 @@ GHTTP_Result ghttp_h2_conn_finish(const GHTTP_H2Conn * c) {
 // ---------------------------------------------------------------------------
 
 const GHTTP_Request * ghttp_h2_conn_request(const GHTTP_H2Conn * c) {
-  return c ? c->req : NULL;
+  return c && !c->req_withheld ? c->req : NULL;
 }
 
 const GHTTP_Response * ghttp_h2_conn_response(const GHTTP_H2Conn * c) {

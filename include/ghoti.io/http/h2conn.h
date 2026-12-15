@@ -416,7 +416,8 @@ typedef struct GHTTP_H2Event {
    * GHTTP_H2Limits::max_header_list_bytes, max_header_count or
    * max_cookie_fields. The block was decoded to its end, so the compression
    * state is kept, and the stream is open with nothing of the request kept:
-   * ghttp_h2_conn_request() must not be read for it, and `scheme` and
+   * ghttp_h2_conn_request() returns NULL for it (nothing of an earlier
+   * request is left readable), and `scheme` and
    * `authority` are NULL. The caller answers it, with a 431 (Request Header
    * Fields Too Large, RFC 9110 section 5.4 and RFC 9113 section 10.5.1), and
    * resets the stream if the request is not complete. It is not counted with
@@ -530,7 +531,11 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_finish(const GHTTP_H2Conn * conn);
 GHTTP_API GHTTP_Result ghttp_h2_conn_pending(
     const GHTTP_H2Conn * conn, GHTTP_H2Pending * out);
 
-/** The request of the last GHTTP_H2_EVENT_HEADERS at a server. Valid until the next feed. */
+/**
+ * The request of the last GHTTP_H2_EVENT_HEADERS at a server. Valid until the
+ * next feed. NULL for a request whose header section was too large
+ * (GHTTP_H2Event::header_list_too_large): none of an earlier one is left.
+ */
 GHTTP_API const GHTTP_Request * ghttp_h2_conn_request(const GHTTP_H2Conn * conn);
 
 /** The response of the last GHTTP_H2_EVENT_HEADERS at a client (a 1xx included). */

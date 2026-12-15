@@ -3174,6 +3174,22 @@ TEST(H2HeaderLimits, AnOversizeRequestIsOpenedToBeAnsweredAndTheNextOneUsesWhatI
   EXPECT_EQ(o.s.result, GHTTP_OK);
 }
 
+TEST(H2HeaderLimits, AnOversizeRequestLeavesNothingOfAnEarlierOneReadable) {
+  GHTTP_H2Limits l = limits();
+  l.max_header_list_bytes = 300;
+  OpenServer o(l);
+  EXPECT_EQ(o.request(1, request_list("GET", "/earlier", {})),
+      (Events{"HEADERS 1 end GET /earlier [host: example.com] scheme=https authority=example.com"}));
+  ASSERT_NE(ghttp_h2_conn_request(o.s.c), nullptr);
+  HList big = request_list("GET", "/", {{"x-big", std::string(300, 'a')}});
+  EXPECT_EQ(o.request(3, big), (Events{"HEADERS 3 end too-large"}));
+  EXPECT_EQ(ghttp_h2_conn_request(o.s.c), nullptr) << "[check: h2-oversize-leaves-earlier-request]";
+  // A request that fits is read again as before.
+  EXPECT_EQ(o.request(5, request_list("GET", "/later", {})),
+      (Events{"HEADERS 5 end GET /later [host: example.com] scheme=https authority=example.com"}));
+  EXPECT_NE(ghttp_h2_conn_request(o.s.c), nullptr);
+}
+
 TEST(H2HeaderLimits, TheListSizeAndTheFieldCountAreRefusedOnePastTheirBound) {
   // The four pseudo-header fields of request_list() cost 177 octets; x: y, 34.
   const HList one = request_list("GET", "/", {{"x", "y"}});

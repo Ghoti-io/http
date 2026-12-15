@@ -201,6 +201,15 @@ static Msg * find_msg(H2Run * r, uint32_t stream) {
 static void h2_event(H2Run * r, GHTTP_H2Conn * c, const GHTTP_H2Event * ev) {
   switch (ev->type) {
   case GHTTP_H2_EVENT_HEADERS: {
+    if (ev->header_list_too_large) {
+      // Nothing of the request is kept; the probe answers as the reference
+      // engines treat it, with a stream error ENHANCE_YOUR_CALM.
+      if (ghttp_h2_conn_request(c) == NULL && r->nresets < MAX_RESETS) {
+        r->reset_stream[r->nresets] = ev->stream_id;
+        r->reset_code[r->nresets++] = GHTTP_H2_ENHANCE_YOUR_CALM;
+      }
+      return;
+    }
     if (r->nmsgs >= MAX_MSGS) {
       return;
     }
