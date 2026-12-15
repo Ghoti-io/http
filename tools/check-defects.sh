@@ -394,6 +394,15 @@ plant h2-host-port-not-normalized src/http/h2msg.c testH2conn \
   (void)scheme;
   (void)scheme_len;'
 
+plant h2-host-differs-from-authority src/http/h2msg.c testH2conn \
+  'H2Server.AHostFieldThatDiffersFromAuthorityIsMalformed_Section8_3_1 @ h2-host-differs-from-authority' \
+  '      if (!same_authority(ps.scheme, ps.scheme_len, ps.authority,
+              ps.authority_len, hf.value, hf.value_len)) {
+        return GHTTP_ERR_CORRUPT;' \
+  '      if (0 && !same_authority(ps.scheme, ps.scheme_len, ps.authority,
+              ps.authority_len, hf.value, hf.value_len)) {
+        return GHTTP_ERR_CORRUPT;'
+
 plant h2-priority-update-unchecked src/http/h2conn.c testH2conn \
   'H2Priority.APriorityUpdateThatBreaksARuleEndsTheConnection_Rfc9218_7_1' \
   '        GHTTP_Result checked = check_priority_update(c, &f);' \

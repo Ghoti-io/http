@@ -260,7 +260,8 @@ TEST(H2Server, AHostFieldThatAgreesWithAuthorityIsKeptAndNotDuplicated_Section8_
 TEST(H2Server, AHostFieldThatDiffersFromAuthorityIsMalformed_Section8_3_1) {
   OpenServer o;
   EXPECT_EQ(o.request(1, request_list("GET", "/", {{"host", "other"}})),
-      (Events{"STREAM_ERROR 1 PROTOCOL_ERROR"}));
+      (Events{"STREAM_ERROR 1 PROTOCOL_ERROR"}))
+      << "[check: h2-host-differs-from-authority]";
   // One of two Host fields that differs is enough.
   EXPECT_EQ(o.request(3, request_list("GET", "/", {{"host", "example.com"}, {"host", "other"}})),
       (Events{"STREAM_ERROR 3 PROTOCOL_ERROR"}));
