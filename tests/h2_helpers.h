@@ -246,7 +246,9 @@ struct Side {
       case GHTTP_H2_EVENT_HEADERS:
         o << "HEADERS " << ev.stream_id << (ev.end_stream ? " end" : "")
           << (ev.interim ? " interim" : "");
-        if (role == GHTTP_H2_SERVER) {
+        if (ev.header_list_too_large) {
+          o << " too-large";
+        } else if (role == GHTTP_H2_SERVER) {
           const GHTTP_Request * r = ghttp_h2_conn_request(c);
           o << " " << ghttp_request_method(r) << " " << ghttp_request_target(r)
             << fields_text(ghttp_request_headers_const(r))

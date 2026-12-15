@@ -82,9 +82,13 @@
  * GHTTP_H2_EVENT_STREAM_RESET.
  *
  * A header section over GHTTP_H2Limits::max_header_list_bytes,
- * max_header_count or max_cookie_fields (a request, a response or a trailer section) is a stream
- * error ENHANCE_YOUR_CALM, counted with the resets: the block is decoded to
- * its end, so the compression state is kept (RFC 9113 section 10.5.1). A
+ * max_header_count or max_cookie_fields is, in a response or a trailer
+ * section, a stream error ENHANCE_YOUR_CALM, counted with the resets; the
+ * block is decoded to its end, so the compression state is kept (RFC 9113
+ * section 10.5.1). At a server a request's is a HEADERS event with
+ * GHTTP_H2Event::header_list_too_large set, so that it can be answered 431 (RFC
+ * 9110 section 5.4); a stream the server has reset, or above its GOAWAY, is
+ * discarded as before. A
  * field over max_field_bytes, a block over max_header_block_bytes or
  * max_continuation_frames ends the connection.
  *
@@ -407,7 +411,19 @@ typedef struct GHTTP_H2Event {
    * and a client's refused CONNECT (any other status) never reports `tunnel`.
    */
   int tunnel;
-  uint32_t reserved32;
+  /**
+   * HEADERS at a server: the request's header section was over
+   * GHTTP_H2Limits::max_header_list_bytes, max_header_count or
+   * max_cookie_fields. The block was decoded to its end, so the compression
+   * state is kept, and the stream is open with nothing of the request kept:
+   * ghttp_h2_conn_request() must not be read for it, and `scheme` and
+   * `authority` are NULL. The caller answers it, with a 431 (Request Header
+   * Fields Too Large, RFC 9110 section 5.4 and RFC 9113 section 10.5.1), and
+   * resets the stream if the request is not complete. It is not counted with
+   * the resets: what the caller answers, it counts
+   * (ghttp_h2_conn_count_refusal()).
+   */
+  int header_list_too_large;
   uint64_t reserved[2];
 } GHTTP_H2Event;
 

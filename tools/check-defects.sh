@@ -311,6 +311,26 @@ plant split-dependent-crlf src/http/parser.c testSplit \
   bool trailer = (p->state == ST_TRAILERS);'
 
 # HTTP/2 (story 3b). Each defect is the one the spec names.
+# A request over the header limits is handed on to be answered 431, and not
+# reset by the codec, and is not counted by it.
+plant h2-oversize-reset-by-codec src/http/h2conn.c testH2conn \
+  'H2HeaderLimits.AnOversizeRequestIsOpenedToBeAnsweredAndTheNextOneUsesWhatItInserted' \
+  '      // kept, and the caller answers it.
+' \
+  '      // kept, and the caller answers it.
+      return stream_error(c, id, GHTTP_H2_ENHANCE_YOUR_CALM, HOW_SENT_RST);
+'
+
+plant h2-oversize-counted-by-codec src/http/h2conn.c testH2conn \
+  'H2HeaderLimits.AnOversizeRequestIsCountedByWhoAnswersIt' \
+  '      // kept, and the caller answers it.
+' \
+  '      // kept, and the caller answers it.
+      if (count_provoked(c) != GHTTP_OK) {
+        return GHTTP_ERR_LIMIT;
+      }
+'
+
 plant h2-flow-control-off-by-one src/http/h2conn.c testH2conn \
   'H2FlowReceive.DataBeyondTheConnectionWindowIsAConnectionError' \
   '  if ((int64_t)len > c->recv_window) {
@@ -435,7 +455,7 @@ plant h2-reset-in-block-not-discarded src/http/h2conn.c testH2conn \
 # 10.5.1): the block is decoded to its end, the table kept, nothing dropped is
 # held, and it costs the peer from the reset budget.
 plant h2-oversize-block-stops-the-decoder src/http/hpack.c testH2conn \
-  'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
+  'H2HeaderLimits.AnOversizeRequestIsOpenedToBeAnsweredAndTheNextOneUsesWhatItInserted' \
   '    if (d->excess == GHTTP_HPACK_EXCESS_NONE) {
       cookies += cookie ? 1u : 0u;' \
   '    if (d->excess != GHTTP_HPACK_EXCESS_NONE) {
@@ -452,7 +472,7 @@ plant h2-dropped-fields-still-copied src/http/hpack.c testH2conn \
       cookies += cookie ? 1u : 0u;'
 
 plant hpack-insertion-skipped-while-dropping src/http/hpack.c testH2conn \
-  'H2HeaderLimits.AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted' \
+  'H2HeaderLimits.AnOversizeRequestIsOpenedToBeAnsweredAndTheNextOneUsesWhatItInserted' \
   '    if (add) {
       r = table_add(' \
   '    if (add && d->excess == GHTTP_HPACK_EXCESS_NONE) {

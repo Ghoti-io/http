@@ -1012,7 +1012,22 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
       return stream_error(c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST);
     }
     if (over) {
-      return stream_error(c, id, GHTTP_H2_ENHANCE_YOUR_CALM, HOW_SENT_RST);
+      // Section 10.5.1 lets the server answer 431, and RFC 9110 section 5.4
+      // asks for an answer: the stream is opened with nothing of the request
+      // kept, and the caller answers it.
+      if (streams_reserve(c) != GHTTP_OK) {
+        return oom(c);
+      }
+      Stream * s = stream_add(c, id);
+      c->last_peer_id = id;
+      s->got_headers = true;
+      s->mode = GHTTP_H2_STREAM_MESSAGE;
+      s->remote_ended = c->hb_end_stream;
+      c->ev.type = GHTTP_H2_EVENT_HEADERS;
+      c->ev.stream_id = id;
+      c->ev.end_stream = c->hb_end_stream;
+      c->ev.header_list_too_large = 1;
+      return GHTTP_OK;
     }
     GHTTP_H2MsgInfo info;
     // A :protocol is allowed when this server has said so in its SETTINGS

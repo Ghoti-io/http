@@ -3151,7 +3151,7 @@ TEST(H2Pending, AClientWaitsForTheServersSettingsAndArgumentsAreChecked) {
 
 // ---- Header sections over the advertised limits: RFC 9113 section 10.5.1 -----
 
-TEST(H2HeaderLimits, AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInserted) {
+TEST(H2HeaderLimits, AnOversizeRequestIsOpenedToBeAnsweredAndTheNextOneUsesWhatItInserted) {
   GHTTP_H2Limits l = limits();
   l.max_header_list_bytes = 300;
   OpenServer o(l);
@@ -3159,10 +3159,13 @@ TEST(H2HeaderLimits, AnOversizeRequestIsAStreamErrorAndTheNextOneUsesWhatItInser
   // that point, and the second request names it by index alone.
   HList big = request_list("GET", "/",
       {{"x-big", std::string(200, 'a')}, {"x-after", "inserted while dropping"}});
-  EXPECT_EQ(o.request(1, big), (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(1, big), (Events{"HEADERS 1 end too-large"}));
+  // Nothing is sent for it: the caller answers it and resets the stream.
   auto w = o.wrote();
-  EXPECT_EQ(rst_code(w, 1), static_cast<int>(GHTTP_H2_ENHANCE_YOUR_CALM));
+  EXPECT_EQ(rst_code(w, 1), -1) << "[check: h2-oversize-reset-by-codec]";
   EXPECT_EQ(goaway_code(w), -1);
+  EXPECT_EQ(ghttp_h2_conn_reset_stream(o.s.c, 1, GHTTP_H2_NO_ERROR), GHTTP_OK);
+  o.wrote();
   std::string next = o.blk(request_list("GET", "/", {{"x-after", "inserted while dropping"}}));
   ASSERT_LE(next.size(), 8u) << "every field is an index, or this proves nothing";
   EXPECT_EQ(o.feed(headers(3, next, END_HEADERS | END_STREAM)),
@@ -3180,7 +3183,7 @@ TEST(H2HeaderLimits, TheListSizeAndTheFieldCountAreRefusedOnePastTheirBound) {
     l.max_header_count = 5;
     OpenServer o(l);
     EXPECT_TRUE(has_prefix(o.request(1, one).at(0), "HEADERS 1"));
-    EXPECT_EQ(o.request(3, two), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+    EXPECT_EQ(o.request(3, two), (Events{"HEADERS 3 end too-large"}));
     EXPECT_TRUE(has_prefix(o.request(5, one).at(0), "HEADERS 5"));
   }
   {
@@ -3189,7 +3192,7 @@ TEST(H2HeaderLimits, TheListSizeAndTheFieldCountAreRefusedOnePastTheirBound) {
     OpenServer o(l);
     EXPECT_TRUE(has_prefix(o.request(1, one).at(0), "HEADERS 1")) << "exactly the bound";
     EXPECT_EQ(o.request(3, request_list("GET", "/", {{"x", "yy"}})),
-        (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+        (Events{"HEADERS 3 end too-large"}));
   }
 }
 
@@ -3206,9 +3209,9 @@ TEST(H2HeaderLimits, CookieCrumbsAreCountedApartFromTheOtherFields_Rfc9113Sectio
   EXPECT_EQ(o.request(1, with(3)),
       (Events{"HEADERS 1 end GET / [host: example.com] [x: y] [cookie: c0=v; c1=v; c2=v]"
               " scheme=https authority=example.com"}));
-  EXPECT_EQ(o.request(3, with(4)), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(3, with(4)), (Events{"HEADERS 3 end too-large"}));
   EXPECT_EQ(o.request(5, with(0, {{"x", "y"}, {"z", "w"}})),
-      (Events{"STREAM_ERROR 5 ENHANCE_YOUR_CALM"}));
+      (Events{"HEADERS 5 end too-large"}));
   EXPECT_EQ(o.s.result, GHTTP_OK);
 }
 
@@ -3232,7 +3235,7 @@ TEST(H2HeaderLimits, TheOctetsOfCookieCrumbsCountInTheList) {
   const HList three = request_list("GET", "/",
       {{"cookie", "a=1"}, {"cookie", "b=2"}, {"cookie", "c=3"}});
   EXPECT_TRUE(has_prefix(o.request(1, two).at(0), "HEADERS 1")) << "exactly the bound";
-  EXPECT_EQ(o.request(3, three), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+  EXPECT_EQ(o.request(3, three), (Events{"HEADERS 3 end too-large"}));
 }
 
 TEST(H2HeaderLimits, AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits) {
@@ -3252,7 +3255,7 @@ TEST(H2HeaderLimits, AHpackBombIsAStreamErrorAndHoldsNoMoreThanTheLimits) {
   a.restart_peak();
   s.feed(first + second);
   EXPECT_EQ(s.take_events(),
-      (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM", "STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
+      (Events{"HEADERS 1 end too-large", "HEADERS 3 end too-large"}));
   EXPECT_EQ(s.result, GHTTP_OK);
   // The block being gathered, one frame, the fields under the list cap and the
   // table: well under half a mebibyte.
@@ -3290,15 +3293,22 @@ TEST(H2HeaderLimits, AClientResetsTheStreamOfAnOversizeResponseAndKeepsTheConnec
   EXPECT_EQ(s.result, GHTTP_OK);
 }
 
-TEST(H2HeaderLimits, OversizeRequestsCountTowardTheResetBudget) {
+TEST(H2HeaderLimits, AnOversizeRequestIsCountedByWhoAnswersIt) {
   GHTTP_H2Limits l = limits();
   l.max_header_count = 4;
   l.max_rst_per_interval = 2;
   OpenServer o(l);
   const HList big = request_list("GET", "/", {{"x", "y"}});
-  EXPECT_EQ(o.request(1, big), (Events{"STREAM_ERROR 1 ENHANCE_YOUR_CALM"}));
-  EXPECT_EQ(o.request(3, big), (Events{"STREAM_ERROR 3 ENHANCE_YOUR_CALM"}));
-  EXPECT_EQ(o.request(5, big), (Events{"ERROR LIMIT ENHANCE_YOUR_CALM"}));
+  // The codec hands on an oversize request opened and counts nothing for it;
+  // what the caller then answers it counts.
+  for (uint32_t id : {1u, 3u, 5u}) {
+    EXPECT_EQ(o.request(id, big), (Events{"HEADERS " + std::to_string(id) + " end too-large"}))
+        << "[check: h2-oversize-counted-by-codec]";
+  }
+  EXPECT_EQ(o.s.result, GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_OK);
+  EXPECT_EQ(ghttp_h2_conn_count_refusal(o.s.c), GHTTP_ERR_LIMIT);
 }
 
 TEST(H2HeaderLimits, AnOversizeBlockOnAStreamWeResetIsDecodedDroppedAndCounted) {
