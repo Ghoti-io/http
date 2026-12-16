@@ -111,9 +111,9 @@ GHTTP_Result ghttp_ws_deflate_open(const GHTTP_Allocator * allocator,
 void ghttp_ws_deflate_close(GHTTP_WsDeflate * d);
 
 /**
- * Compress the next piece of a message and append what the compressor
- * produced to @p out. With @p fin the message is ended: flushed to a byte
- * boundary, and the trailing 0x00 0x00 0xff 0xff of RFC 7692 section 7.2.1 is
+ * Compress the next piece of a message and append it to @p out, flushed to a
+ * byte boundary so that all of @p in is in what was appended. With @p fin the
+ * message is ended, and the trailing 0x00 0x00 0xff 0xff of RFC 7692 section 7.2.1 is
  * removed. The history is then forgotten if @c enc_reset.
  *
  * Errors: GHTTP_ERR_OOM; GHTTP_ERR_INTERNAL if the compressor misbehaves. After

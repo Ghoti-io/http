@@ -43,6 +43,10 @@ negotiates it, `ws_conn.h` runs it with the deflate encoder and decoder of the
   octets of RFC 7692 section 7.2.3's examples are in `test_ws_deflate.cpp`,
   from the compressor's own output and not copied from the specification's
   text into the code.
+- Each fragment of a message sent with `ghttp_ws_conn_send_fragment()` ends
+  with a sync flush too, so a frame carries all of the data it was given: the
+  peer can read it before the message ends, and a frame stays within the bound
+  the queue's limit is judged by.
 - A message must end at a block boundary once the trailer is appended: data cut
   off inside a block would read the trailer as more of itself, so a second empty
   stored block is fed after it and must be consumed whole with no output, or the

@@ -399,6 +399,19 @@ static GHTTP_Result make_decoder(GHTTP_WsDeflate * d) {
   return from_gcomp(s);
 }
 
+// A message has been compressed to its end.
+static GHTTP_Result finish_message(GHTTP_WsDeflate * d, GHTTP_Result r) {
+  if (r == GHTTP_OK && d->enc_reset) {
+    // RFC 7692 section 7.1.1.1: nothing of this message is referred to by the
+    // next, so the compressor's state, which is most of what a compressed
+    // connection holds, is freed here and made again if another message
+    // is sent, and an idle connection holds none of it.
+    gcomp_encoder_destroy(d->enc);
+    d->enc = NULL;
+  }
+  return r;
+}
+
 GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
     size_t n, bool fin, GHTTP_Buffer * out) {
   if (!d->enc) {
@@ -425,9 +438,10 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
       return GHTTP_ERR_INTERNAL;
     }
   }
-  if (!fin) {
-    return GHTTP_OK;
-  }
+  // Every piece is flushed to a byte boundary, not the last alone: a
+  // compressor left to itself holds input back and gives it up with a later
+  // piece, so a fragment would not carry its own data to the peer, and a later
+  // frame could be far larger than the bound the caller judged its queue by.
   for (;;) {
     gcomp_buffer_t dst = {piece, sizeof(piece), 0};
     gcomp_status_t s = gcomp_encoder_flush(d->enc, &dst, GCOMP_FLUSH_SYNC);
@@ -445,7 +459,17 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
       return GHTTP_ERR_INTERNAL;  // "more room, please" with nothing given: it would never end
     }
   }
+  if (!fin) {
+    return GHTTP_OK;
+  }
   size_t total = ghttp_buffer_size(out);
+  if (total == start) {
+    // Nothing since the last piece's flush: the message ends with the one
+    // octet that, with the trailer, is an empty stored block (RFC 7692
+    // section 7.2.3.6).
+    static const uint8_t EMPTY_BLOCK = 0;
+    return finish_message(d, ghttp_buffer_append(out, &EMPTY_BLOCK, 1));
+  }
   // The flush ends in an empty stored block, and RFC 7692 has it sent without
   // those four octets. Anything else would be a compressor that does not do
   // what zlib's Z_SYNC_FLUSH does, and sending it on would corrupt the stream.
@@ -455,15 +479,7 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
     return GHTTP_ERR_INTERNAL;
   }
   ghttp_buffer_truncate(out, total - sizeof(TRAILER));
-  if (d->enc_reset) {
-    // RFC 7692 section 7.1.1.1: nothing of this message is referred to by the
-    // next, so the compressor's state, which is most of what a compressed
-    // connection holds, is freed here and made again if another message
-    // is sent, and an idle connection holds none of it.
-    gcomp_encoder_destroy(d->enc);
-    d->enc = NULL;
-  }
-  return GHTTP_OK;
+  return finish_message(d, GHTTP_OK);
 }
 
 void ghttp_ws_inflate_begin(GHTTP_WsDeflate * d) {

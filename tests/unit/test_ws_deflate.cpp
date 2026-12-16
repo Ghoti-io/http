@@ -165,6 +165,32 @@ TEST(WsDeflate, AnIncompressibleMessageOfTheMessageLimitFitsAFrameOfTheFrameLimi
   EXPECT_EQ(p.server_result, GHTTP_OK);
 }
 
+TEST(WsDeflate, AFragmentCarriesItsOwnDataAndStaysWithinTheQueuesBound) {
+  // A compressor left to itself keeps input and gives it up later: a fragment
+  // then arrived empty, and a later one overran a queue its own length had
+  // been admitted to, which failed the connection.
+  const size_t piece = 4000, count = 40;
+  GHTTP_WsLimits l = limits();
+  l.max_buffered_bytes = piece + piece / 8 + 256;  // one frame at its worst
+  GHTTP_WsNegotiated neg = ws_deflate_negotiated();
+  for (const std::string & whole : {ws_random_bytes(piece * count), std::string(piece * count, 'a')}) {
+    WsPair p(&neg, &l);
+    for (size_t i = 0; i < count; i++) {
+      ASSERT_EQ(ghttp_ws_conn_send_fragment(p.server.get(), GHTTP_WS_MESSAGE_BINARY,
+                    whole.data() + i * piece, piece, 0),
+          GHTTP_OK)
+          << i;
+      ASSERT_GT(ghttp_ws_conn_output_size(p.server.get()), 8u) << "[check: deflate-fragment-held]";
+      p.pump();
+    }
+    // The end with nothing left to say.
+    ASSERT_EQ(ghttp_ws_conn_send_fragment(p.server.get(), GHTTP_WS_MESSAGE_BINARY, nullptr, 0, 1), GHTTP_OK);
+    p.pump();
+    ASSERT_EQ(p.client_events.size(), 1u);
+    EXPECT_EQ(p.client_events[0].data, whole);
+  }
+}
+
 TEST(WsDeflate, ADataFrameAfterAFinalBlockInTheSameMessageIsAnError) {
   GHTTP_WsNegotiated neg = ws_deflate_negotiated();
   std::string final_block = bytes({0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00});

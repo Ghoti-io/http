@@ -674,11 +674,11 @@ plant ws-deflate-kept src/http/ws_deflate.c testWs_memory \
   '    gcomp_encoder_destroy(d->enc);
     d->enc = NULL;
   }
-  return GHTTP_OK;' \
-  '    GHTTP_Result r = from_gcomp(gcomp_encoder_reset(d->enc));
+  return r;' \
+  '    r = from_gcomp(gcomp_encoder_reset(d->enc));
     return r == GHTTP_OK ? prime_encoder(d) : r;
   }
-  return GHTTP_OK;'
+  return r;'
 
 plant ws-inflate-state-kept src/http/ws_deflate.c testWs_memory \
   'WsMemoryDeflate.EachDirectionIsFreedByItsOwnAgreement @ ws-inflate-state-kept' \
@@ -759,6 +759,16 @@ plant ws-accept-guid-wrong include/ghoti.io/http/ws_handshake.h testWs_handshake
   'WsAccept.TheRfcExampleKeyGivesTheRfcExampleAccept' \
   '#define GHTTP_WS_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"' \
   '#define GHTTP_WS_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B12"'
+
+# A fragment that is not the last is left in the compressor.
+plant ws-deflate-fragment-held src/http/ws_deflate.c testWs_deflate \
+  'WsDeflate.AFragmentCarriesItsOwnDataAndStaysWithinTheQueuesBound @ deflate-fragment-held' \
+    '  for (;;) {
+    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_status_t s = gcomp_encoder_flush(' \
+    '  while (fin) {
+    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_status_t s = gcomp_encoder_flush('
 
 plant ws-inflate-unbounded src/http/ws_deflate.c testWs_deflate \
   'WsDeflate.ABombIsStoppedAtTheMessageLimitBeforeItsOutputIsHeld' \
