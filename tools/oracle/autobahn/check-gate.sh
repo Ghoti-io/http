@@ -43,6 +43,13 @@ trap 'rm -rf "$SCRATCH"' EXIT
 AB=tools/oracle/autobahn
 ECHO_REL="$BUILD_DIR/apps/oracle/ws_echo"
 
+# A target the Makefile does not have would read below as "the control copy does
+# not build". Say what is wrong instead.
+if ! grep -q '^autobahn-echo:' "$ROOT/Makefile"; then
+  printf "check-autobahn-gate: the Makefile has no target 'autobahn-echo'\n" >&2
+  exit 2
+fi
+
 copy_tree() {
   dest=$1
   mkdir -p "$dest"
@@ -197,7 +204,7 @@ plant_lib text-may-end-inside-a-utf8-sequence src/http/ws_conn.c \
 
 plant_lib reserved-bit-check-removed src/http/ws_conn.c \
   '  if (bits & ~allowed) {' \
-  '  if (0) {' \
+  '  if ((bits & ~allowed) && 0) {' \
   'server 3\.1:' '3.*'
 
 plant_lib reserved-opcode-accepted src/http/ws_frame.c \

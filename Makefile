@@ -335,7 +335,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects check-oracle check-sanitizer-build check-lifetime-anchors
+TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects check-oracle check-sanitizer-build check-lifetime-anchors check-gate-targets
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -1197,8 +1197,21 @@ $(WS_ECHO): $(ORACLE)/autobahn/ws_echo.c $(APP_DIR)/$(STATIC_TARGET) \
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(HTTPLIBRARY) $(DEP_LIBS)
 
-.PHONY: check-autobahn check-autobahn-full check-autobahn-gate
-check-autobahn: ## Autobahn cases against expected.tsv, both directions, quick set; NOT a gate (server direction flaky, see run.py)
+.PHONY: autobahn-echo check-gate-targets check-autobahn check-autobahn-full check-autobahn-gate
+autobahn-echo: $(WS_ECHO) ## Build the program the Autobahn suite runs against
+
+# The gate scripts build their copies by target name, and they are not part of
+# `make test`: a renamed target would leave one unable to run, unnoticed.
+GATE_SCRIPTS := $(ORACLE)/check-gate.sh $(ORACLE)/autobahn/check-gate.sh
+check-gate-targets: ## Fail if a gate script names a make target that does not exist
+	@targets=$$(grep -oh -e '--no-print-directory [a-z][a-z0-9-]*' $(GATE_SCRIPTS) \
+		| awk '{print $$2}' | sort -u); \
+	[ -n "$$targets" ] || { echo "check-gate-targets: no target found in $(GATE_SCRIPTS)"; exit 1; }; \
+	for t in $$targets; do \
+		grep -q "^$$t:" Makefile || { echo "check-gate-targets: a gate script names '$$t', and the Makefile has no such target"; exit 1; }; \
+	done
+
+check-autobahn: ##Autobahn cases against expected.tsv, both directions, quick set; NOT a gate (server direction flaky, see run.py)
 ifeq ($(OS_NAME), Linux)
 check-autobahn: $(WS_ECHO)
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" python3 $(ORACLE)/autobahn/run.py --ws-echo $(WS_ECHO) --quick
