@@ -335,7 +335,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects check-oracle check-sanitizer-build
+TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects check-oracle check-sanitizer-build check-lifetime-anchors
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -1139,6 +1139,13 @@ oracle-probe: $(HTTP_PROBE) $(H2_PROBE) $(WS_PROBE) $(WS_H2_PROBE)
 oracle-build: ## Build the pinned reference image: llhttp, h11, Go net/http, nghttp2, h2, Go x/net/http2, wsproto, websockets and gorilla/websocket
 	docker build -t $(ORACLE_IMAGE) -f $(ORACLE)/containers/refs/Containerfile \
 		$(ORACLE)/containers/refs
+
+check-lifetime-anchors: ## Fail if a plant of a container safeguard is stale, or a harness starts one without them
+	@python3 $(ORACLE)/lifetime.py --anchors
+
+check-container-lifetime: ## Kill a harness holding a container, require it to go, and plant each safeguard away (needs the oracle image)
+	@python3 $(ORACLE)/lifetime.py --control $(ORACLE_IMAGE)
+	@python3 $(ORACLE)/lifetime.py --plants $(ORACLE_IMAGE)
 
 oracle-version: ## Print which references would answer, and fail if any would not
 	@python3 $(ORACLE)/oracle_env.py

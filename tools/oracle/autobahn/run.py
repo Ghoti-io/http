@@ -127,11 +127,18 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import lifetime  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE_FILE = os.path.join(HERE, "IMAGE")
 DEFAULT_EXPECTED = os.path.join(HERE, "expected.tsv")
 ENGINE = os.environ.get("GHOTI_CONTAINER_ENGINE", "docker")
 AGENT = "ghoti-http"
+# Container lifetimes, enforced inside them. A probe answers in seconds; a
+# direction's container outlives its --timeout by this margin and no more.
+PROBE_LIFETIME = 600
+LIFETIME_MARGIN = 600
 
 # What --quick leaves out: Autobahn's big-message groups and the compressed
 # repeats of them. See the README above and expected.tsv for the timing.
@@ -175,13 +182,12 @@ def pin():
     raise Unavailable("IMAGE: no pin")
 
 
-def container_base(name=None, extra=()):
+def container(inner, seconds, name=None, extra=()):
+    """The command that runs @p inner in the pinned image, for at most
+    @p seconds (enforced inside it: lifetime.py)."""
     image, _ = pin()
-    argv = [ENGINE, "run", "--rm", "--network=host", "--read-only",
-            "--tmpfs", "/tmp", "-e", "PYTHONUNBUFFERED=1"]
-    if name:
-        argv += ["--name", name]
-    return argv + list(extra), image
+    opts = ["--network=host", "--read-only", "--tmpfs", "/tmp", "-e", "PYTHONUNBUFFERED=1"]
+    return lifetime.command(ENGINE, image, inner, seconds, opts + list(extra), name)
 
 
 PROBE = ("import sys, autobahntestsuite, autobahn, twisted; "
@@ -205,8 +211,7 @@ def check_pin():
                               capture_output=True).returncode == 0
     if not have:
         raise Unavailable("the image is not present:\n  %s pull %s" % (ENGINE, image))
-    argv, image = container_base()
-    done = subprocess.run(argv + [image, "python", "-c", PROBE],
+    done = subprocess.run(container(["python", "-c", PROBE], PROBE_LIFETIME),
                           capture_output=True, text=True)
     said = done.stdout.strip().splitlines()
     said = said[-1] if said else ""
@@ -229,9 +234,8 @@ LIST_SCRIPT = (
 
 def list_cases(cases, exclude):
     """The case ids the suite itself selects for a spec."""
-    argv, image = container_base()
     spec = json.dumps({"cases": cases, "exclude-cases": exclude})
-    done = subprocess.run(argv + [image, "python", "-c", LIST_SCRIPT, spec],
+    done = subprocess.run(container(["python", "-c", LIST_SCRIPT, spec], PROBE_LIFETIME),
                           capture_output=True, text=True)
     if done.returncode != 0:
         raise Failure("could not ask the suite for its cases: %s" % done.stderr.strip()[-300:])
@@ -459,11 +463,12 @@ def server_direction(ws_echo, work, cases, exclude, selected, env, timeout):
                             agent_url="ws://127.0.0.1:%d" % port)
             with open(os.path.join(work, "fuzzingclient.json"), "w") as handle:
                 json.dump(spec, handle, indent=1)
-            argv, image = container_base(extra=["-v", "%s:/work" % work])
+            argv = container(["wstest", "-m", "fuzzingclient", "-s", "/work/fuzzingclient.json"],
+                             timeout + LIFETIME_MARGIN, extra=["-v", "%s:/work" % work])
             started = time.monotonic()
             with open(os.path.join(work, "fuzzingclient.log"), "w") as log:
                 done = subprocess.run(
-                    argv + [image, "wstest", "-m", "fuzzingclient", "-s", "/work/fuzzingclient.json"],
+                    argv,
                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
             seconds = time.monotonic() - started
         finally:
@@ -493,14 +498,15 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
     with open(os.path.join(work, "fuzzingserver.json"), "w") as handle:
         json.dump(spec, handle, indent=1)
     name = "ghoti-autobahn-%d" % os.getpid()
-    argv, image = container_base(name=name, extra=["-v", "%s:/work" % work])
+    argv = container(["wstest", "-m", "fuzzingserver", "-s", "/work/fuzzingserver.json",
+                      "--webport", str(free_port())],
+                     timeout + LIFETIME_MARGIN, name=name, extra=["-v", "%s:/work" % work])
     logpath = os.path.join(work, "fuzzingserver.log")
     ready = threading.Event()
     announced = []
 
     proc = subprocess.Popen(
-        argv + [image, "wstest", "-m", "fuzzingserver", "-s", "/work/fuzzingserver.json",
-                "--webport", str(free_port())],
+        argv,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def pump():

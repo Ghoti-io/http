@@ -267,3 +267,14 @@ application knows which of its resets the peer provoked.
 
 - *One count.* The peer's resets, the connection's own and the application's
   share `max_rst_per_interval`, so no mix of them gets more than the limit.
+
+## Reference containers
+
+The container engine, not the gate, owns a running reference, so a gate that is
+killed would leave it running. Each container therefore runs with `--init`,
+its command under `timeout --signal=KILL`, and `tools/oracle/lifetime.py`
+removes by name the ones a gate registered when it exits or gets SIGTERM or
+SIGINT. `make test` checks without an engine that the two safeguards' plants
+still apply; `make check-container-lifetime` kills a harness holding a
+container, requires the container to go, and removes each safeguard in turn to
+see that control fail.

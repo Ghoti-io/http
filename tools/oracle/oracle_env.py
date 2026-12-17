@@ -30,9 +30,14 @@ import os
 import shutil
 import subprocess
 
+import lifetime
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGES = os.path.join(HERE, "containers", "IMAGES")
 ENGINE = os.environ.get("GHOTI_CONTAINER_ENGINE", "docker")
+# The most a reference's container lives, enforced inside it (lifetime.py): far
+# past any gate's use of one, so it ends only a container nothing else will.
+LIFETIME = 3600
 
 # name -> (version probe argv, driver argv). The drivers are in the image;
 # containers/refs/ holds their sources.
@@ -116,10 +121,10 @@ def command(name, argv=None, env=None):
     """
     ensure(name)
     inner = argv if argv is not None else REFS[name][1]
-    pre = [ENGINE, "run", "--rm", "-i", "--network", "none", "--read-only"]
+    opts = ["-i", "--network", "none", "--read-only"]
     for key, value in sorted((env or {}).items()):
-        pre += ["--env", "%s=%s" % (key, value)]
-    return pre + [pins()[name][0]] + list(inner)
+        opts += ["--env", "%s=%s" % (key, value)]
+    return lifetime.command(ENGINE, pins()[name][0], inner, LIFETIME, opts)
 
 
 def version(name):
