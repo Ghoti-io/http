@@ -99,6 +99,12 @@ the comparison to FAIL on the cases that should notice. Exit 0 means the
 harness saw it; the gate (check-gate.sh) runs it, and plants library and
 instrument defects besides.
 
+Memory. The suite's container holds every case's wire log until the last case is
+done and only then writes its report, so it is at its largest at the very end:
+about 9 GiB for --quick in the server direction with whole messages. Under a
+smaller limit it is killed (status 137) with every case already run and no
+report. Give it 16 GiB. This is the suite's memory, not ws_echo's.
+
 --propose FILE. Writes what the run saw as a candidate expected.tsv (never to
 the checked-in file) with class `?` on anything that is not OK/OK. It is for
 bumping the pin: read every difference against the RFC and write the sentence
@@ -416,6 +422,13 @@ def propose(path, direction_results, expected):
 
 # ---- running it -----------------------------------------------------------------
 
+# The status of a container that was sent SIGKILL.
+KILLED = 137
+KILLED_WHY = ("the suite's container was killed (status 137), which is what running out of "
+              "memory looks like: the suite holds every case's wire log until it writes its "
+              "report, about 9 GiB for --quick, so give the container 16 GiB")
+
+
 def spec_for(outdir_in_container, cases, exclude, url=None, agent_url=None):
     spec = {"outdir": outdir_in_container, "cases": cases, "exclude-cases": exclude,
             "exclude-agent-cases": {}}
@@ -473,6 +486,8 @@ def server_direction(ws_echo, work, cases, exclude, selected, env, timeout):
             seconds = time.monotonic() - started
         finally:
             stop(proc)
+    if done.returncode == KILLED:
+        raise Failure("%s (see %s/fuzzingclient.log)" % (KILLED_WHY, work))
     if done.returncode != 0:
         raise Failure("wstest -m fuzzingclient exited %d (see %s/fuzzingclient.log)"
                       % (done.returncode, work))
@@ -522,6 +537,7 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
 
     thread = threading.Thread(target=pump, daemon=True)
     thread.start()
+    failed = True
     try:
         if not ready.wait(timeout=120) or not announced:
             raise Failure("the fuzzingserver did not announce its cases (see %s)" % logpath)
@@ -532,7 +548,17 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
         done = subprocess.run([ws_echo, "client", "127.0.0.1", str(port), AGENT] + STREAM,
                               capture_output=True, text=True, timeout=timeout, env=env)
         seconds = time.monotonic() - started
+        failed = done.returncode != 0
     finally:
+        # Asked before the kill below, which ends a container the same way.
+        # After a failure the engine is given a moment to report the status of
+        # a container that has just died under the program.
+        if failed:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        died = proc.poll()
         subprocess.run([ENGINE, "kill", name], capture_output=True)
         try:
             proc.wait(timeout=30)
@@ -542,6 +568,8 @@ def client_direction(ws_echo, work, cases, exclude, selected, env, timeout):
         thread.join(timeout=10)
     with open(os.path.join(work, "client.stdout"), "w") as handle:
         handle.write(done.stdout + done.stderr)
+    if died == KILLED:
+        raise Failure("%s (see %s)" % (KILLED_WHY, logpath))
     m = re.search(r"^cases (\d+)$", done.stdout, re.M)
     if not m or int(m.group(1)) != len(selected):
         raise Failure("ws_echo client saw %s cases and the suite selected %d"
