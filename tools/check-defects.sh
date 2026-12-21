@@ -15,9 +15,46 @@
 # the tests and is a stale patch - so a patch that did not change the file is
 # its own error, named as such.
 #
+# The verdict is the last thing in this file, and tools/check-defects-selftest.sh
+# (one of `make test`'s gates) shows the ways it turns red.
+#
+# The plants run on parallel workers. Each plant gets a copy of the finished
+# control, build directory included, so no two share a file, and the copy is
+# deleted as soon as its run ends (its log is kept until the gate ends): the
+# gate holds the control and one tree per worker on disk, never one per plant.
+# The plant lines below only queue; the queue runs after the last of them.
+# Results are printed whole, in the order the plants are listed. A plant with no
+# result (its worker died, or its result was lost) did not run, and that is a
+# failure. With more than one worker the unpatched copy is also run again for
+# each test program and fuzz replay, in among the plants and so under the same
+# load: a test that fails there is one that could have "caught" a defect it
+# cannot see. (The HPACK table check's run on the unpatched copy is made
+# whatever the number of workers: the control does not include it.)
+#
 # Usage (from the library root, by `make check-defects`):
 #   tools/check-defects.sh <make> <build-dir> [make arguments...]
 # The make arguments (PREFIX=..., CUTIL_PC=...) are passed to every nested make.
+#
+# Environment:
+#   GHOTI_PLANT_WORKERS   plants run at once. Default: half the CPUs this
+#                         process may use, fewer if the memory available (the
+#                         machine's, or a control group's limit) does not hold
+#                         that many at GHOTI_PLANT_WORKER_MIB each with 1 GiB
+#                         to spare; at least 1. Set 1 to run one at a time.
+#                         A cap this script cannot read, such as one enforced
+#                         by watching resident sizes, needs it set by hand.
+#   GHOTI_PLANT_WORKER_MIB  memory one worker is allowed for, default 1024.
+#   GHOTI_CHECK_JOBS      the nested makes' -j. Default: the CPUs, at most 4;
+#                         a plant's make is also held to the CPUs divided by
+#                         the workers (never below 1).
+#   GHOTI_PLANT_TIMEOUT   seconds one run (the control, or one plant) may
+#                         take; default 900. A run that takes longer is a
+#                         failure of this gate, never a pass: a plant that
+#                         makes the code hang has not been shown to turn the
+#                         tests red, and a hung control proves nothing.
+#   GHOTI_PLANT_ONLY      shell patterns, separated by spaces: only the plants
+#                         whose names match one are run, and the gate says how many it skipped.
+#                         For trying new plants; the gate is the full list.
 
 set -u
 
@@ -25,7 +62,89 @@ MAKE_CMD="${1:?usage: check-defects.sh <make> <build-dir> [make args]}"
 BUILD_DIR="${2:?usage: check-defects.sh <make> <build-dir> [make args]}"
 shift 2
 # Kept in a variable: inside a function "$@" is the function's own arguments.
-MARGS="-j${GHOTI_CHECK_JOBS:-$(n=$(nproc 2>/dev/null || echo 4); [ "$n" -gt 4 ] && n=4; echo "$n")} $*"
+EXTRA="$*"
+LIMIT=${GHOTI_PLANT_TIMEOUT:-900}
+
+# Run a command with the time limit, where the platform has `timeout`; exit
+# status 124 means it was stopped at the limit.
+bounded() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 10 "$LIMIT" "$@"
+  else
+    "$@"
+  fi
+}
+
+# The CPUs this process may use: its affinity, cut to a control group's quota.
+cpu_count() {
+  n=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+  if [ -r /sys/fs/cgroup/cpu.max ]; then
+    read -r quota period < /sys/fs/cgroup/cpu.max
+    case $quota in
+      ''|*[!0-9]*) ;;
+      *) q=$((quota / period)); [ "$q" -lt "$n" ] && n=$q ;;
+    esac
+  fi
+  [ "$n" -ge 1 ] || n=1
+  echo "$n"
+}
+
+# MiB that can still be allocated: the machine's MemAvailable, or less if a
+# control group above this process has less room (its limit, less what it
+# holds that cannot be reclaimed). Prints 0 when neither can be read.
+available_mib() {
+  have=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
+  have=${have:-0}
+  group=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  dir="/sys/fs/cgroup${group%/}"
+  while :; do
+    if [ -r "$dir/memory.max" ]; then
+      limit=$(cat "$dir/memory.max")
+      if [ "$limit" != max ]; then
+        used=$(cat "$dir/memory.current")
+        idle=$(awk '$1 == "inactive_file" { print $2 }' "$dir/memory.stat")
+        room=$(( (limit - used + ${idle:-0}) / 1048576 ))
+        [ "$room" -lt "$have" ] && have=$room
+      fi
+    fi
+    [ "$dir" = /sys/fs/cgroup ] && break
+    dir=${dir%/*}
+    case $dir in /sys/fs/cgroup*) ;; *) break ;; esac
+  done
+  echo "$have"
+}
+
+CPUS=$(cpu_count)
+JOBS=${GHOTI_CHECK_JOBS:-$CPUS}
+case $JOBS in
+  ''|*[!0-9]*) JOBS=1 ;;
+esac
+[ "$JOBS" -gt 4 ] && JOBS=4
+[ "$JOBS" -lt 1 ] && JOBS=1
+WORKERS=${GHOTI_PLANT_WORKERS:-}
+if [ -z "$WORKERS" ]; then
+  per=${GHOTI_PLANT_WORKER_MIB:-1024}
+  case $per in
+    ''|*[!0-9]*|0*)
+      printf 'check-defects: GHOTI_PLANT_WORKER_MIB is not a positive number: %s\n' "$per" >&2
+      exit 2 ;;
+  esac
+  WORKERS=$((CPUS / 2))
+  fit=$(( ($(available_mib) - 1024) / per ))
+  [ "$fit" -lt "$WORKERS" ] && WORKERS=$fit
+  [ "$WORKERS" -ge 1 ] || WORKERS=1
+fi
+case $WORKERS in
+  ''|*[!0-9]*|0*)
+    printf 'check-defects: GHOTI_PLANT_WORKERS is not a positive number: %s\n' "$WORKERS" >&2
+    exit 2 ;;
+esac
+# The control runs alone, so it is not held to a worker's share.
+CARGS="-j$JOBS $EXTRA"
+share=$((CPUS / WORKERS))
+[ "$share" -ge 1 ] || share=1
+[ "$JOBS" -gt "$share" ] && JOBS=$share
+MARGS="-j$JOBS $EXTRA"
 
 # The parent make's flags (a jobserver whose descriptors this shell does not
 # have, -j, variable overrides) would only confuse the nested makes; what they
@@ -58,14 +177,24 @@ copy_tree() {
 fail=0
 
 copy_tree "$SCRATCH/control"
-if ! ( cd "$SCRATCH/control" && "$MAKE_CMD" --no-print-directory test TEST_GATES= $MARGS ) \
+if ! ( cd "$SCRATCH/control" && bounded "$MAKE_CMD" --no-print-directory test TEST_GATES= $CARGS ) \
     > "$SCRATCH/control.log" 2>&1; then
-  printf 'check-defects: the CONTROL (unpatched) copy fails its own tests, so no\n' >&2
+  printf 'check-defects: the CONTROL (unpatched) copy fails its own tests (or\n' >&2
+  printf 'passed the %ss limit), so no\n' "$LIMIT" >&2
   printf 'result below would mean anything. Its log:\n' >&2
   tail -40 "$SCRATCH/control.log" >&2
   exit 1
 fi
 printf 'check-defects: control passes\n'
+
+QUEUE="$SCRATCH/.queue"
+mkdir "$QUEUE"
+queued=0
+controlled=''
+skipped=0
+total=0
+caught=0
+failed_plants=0
 
 # plant <name> <file> <test executable> <expected failing test> <old> <new>
 #
@@ -77,9 +206,11 @@ printf 'check-defects: control passes\n'
 # the run must print `[check: tag]`, which the test's assertion carries in its
 # message and which appears exactly once in the tests, so that a plant caught
 # by a precondition, or by another assertion of the same test, is not counted.
+# <old> must occur exactly once in <file>.
 plant() {
-  name=$1 file=$2 exe=$3 expect=$4 old=$5 new=$6
-  pattern="FAILED.*$expect"
+  name=$1 file=$2 exe=$3 expect=$4
+  shift 4
+  wanted "$name" || return
   case $expect in
     *" @ "*)
       tag="[check: ${expect#* @ }]"
@@ -87,55 +218,285 @@ plant() {
       if [ "$uses" -ne 1 ]; then
         printf 'check-defects: %s: %s is in the tests %s times, not once, so a match would not name one assertion\n' \
           "$name" "$tag" "$uses" >&2
-        fail=1
+        failed_plants=$((failed_plants + 1)); fail=1
         return
       fi
-      pattern="\[check: ${expect#* @ }\]"
       ;;
   esac
+  add "$name" unit "$file" "$exe" "$expect" "$@"
+}
+
+# replay_plant <name> <file> <harness> <expected invariant> <old> <new>
+#
+# A defect only a fuzz harness's invariant sees: the harness named is replayed
+# over its committed corpus (the fuzz-replay gate), which has to abort with the
+# invariant named.
+replay_plant() {
+  name=$1 file=$2 exe=$3 expect=$4
+  shift 4
+  wanted "$name" || return
+  add "$name" replay "$file" "$exe" "$expect" "$@"
+}
+
+# hpack_plant <name> <file>
+#
+# Changes one digit of the first hexadecimal number in <file>, a generated
+# table, and requires check-hpack-tables to refuse it.
+hpack_plant() {
+  wanted "$1" || return
+  add "$1" hpack "$2" check-hpack-tables ''
+}
+
+# Count a plant, and say whether GHOTI_PLANT_ONLY asks for it.
+wanted() {
+  total=$((total + 1))
+  [ -n "${GHOTI_PLANT_ONLY:-}" ] || return 0
+  for only in $GHOTI_PLANT_ONLY; do
+    # shellcheck disable=SC2254
+    case $1 in
+      $only) return 0 ;;
+    esac
+  done
+  skipped=$((skipped + 1))
+  return 1
+}
+
+# add <name> <kind> <file> <program> <expected failure> [<old> <new>]
+add() {
+  # A plant's tree and log carry its name, and two can be on the go at once.
+  if [ -e "$QUEUE/name.$1" ]; then
+    printf 'check-defects: %s: two plants have this name\n' "$1" >&2
+    failed_plants=$((failed_plants + 1)); fail=1
+    return
+  fi
+  : > "$QUEUE/name.$1"
+  # With several workers, the unpatched copy also runs each test program and
+  # replay once, just ahead of the first plant that needs it. The table check
+  # is not part of the control, so it runs there with one worker as well.
+  if [ "$WORKERS" -gt 1 ] || [ "$2" = hpack ]; then
+    case " $controlled " in
+      *" $2-$4 "*) ;;
+      *)
+        controlled="$controlled $2-$4"
+        enqueue "control-load-$2-$4" "$2" "" "$4" ""
+        ;;
+    esac
+  fi
+  enqueue "$@"
+}
+
+# enqueue <name> <kind> <file> <program> <expected failure> [<old> <new>]
+# <kind> is unit, replay or hpack; no <file> means the unpatched copy.
+# Each edit goes to a file of its own, byte for byte.
+enqueue() {
+  queued=$((queued + 1))
+  q="$QUEUE/$queued"
+  mkdir "$q"
+  printf '%s\n' "$1" "$2" "$3" "$4" "$5" > "$q/meta"
+  shift 5
+  edits=0
+  for edit in "$@"; do
+    edits=$((edits + 1))
+    printf '%s' "$edit" > "$q/edit.$edits"
+  done
+  echo "$edits" >> "$q/meta"
+}
+
+# Run queued item $1 in a tree of its own. Status 0: the plant was caught (or
+# the unpatched copy passed); 1: anything else, said on stderr.
+run_one() {
+  { IFS= read -r name; IFS= read -r kind; IFS= read -r file; IFS= read -r exe
+    IFS= read -r expect; IFS= read -r edits; } < "$QUEUE/$1/meta"
   dir="$SCRATCH/$name"
   cp -a "$SCRATCH/control" "$dir"
-  python3 - "$dir/$file" "$old" "$new" <<'PY'
-import sys
-path, old, new = sys.argv[1:4]
+  if [ "$kind" = replay ]; then
+    mkdir -p "$dir/tests/fuzz/corpus"
+    cp -a "$ROOT/tests/fuzz/corpus/$exe" "$dir/tests/fuzz/corpus/"
+  fi
+  if [ -n "$file" ]; then
+    python3 - "$dir/$file" "$kind" "$QUEUE/$1" "$edits" <<'PY'
+import re, sys
+path, kind, queued, count = sys.argv[1:5]
 text = open(path).read()
-if text.count(old) != 1:
-    sys.stderr.write("anchor matched %d times in %s\n" % (text.count(old), path))
-    sys.exit(3)
-open(path, "w").write(text.replace(old, new))
+if kind == "hpack":
+    m = re.search(r'0x[0-9a-f]+', text)
+    if not m or count != "0":
+        sys.exit(3)
+    i = m.end() - 1
+    text = text[:i] + ('1' if text[i] != '1' else '2') + text[i+1:]
+else:
+    if count != "2":
+        sys.stderr.write("a plant has one <old> and one <new>\n")
+        sys.exit(3)
+    old, new = (open("%s/edit.%d" % (queued, n), newline="").read()
+                for n in (1, 2))
+    if text.count(old) != 1:
+        sys.stderr.write("anchor matched %d times in %s\n" % (text.count(old), path))
+        sys.exit(3)
+    text = text.replace(old, new)
+open(path, "w").write(text)
 PY
-  rc=$?
-  if [ $rc -ne 0 ]; then
-    printf 'check-defects: %s: THE PATCH DID NOT APPLY (stale anchor), nothing was tested\n' "$name" >&2
-    fail=1
-    return
+    rc=$?
+    if [ $rc -ne 0 ]; then
+      printf 'check-defects: %s: THE PATCH DID NOT APPLY (stale anchor), nothing was tested\n' "$name" >&2
+      rm -rf "$dir"
+      return 1
+    fi
+    if cmp -s "$ROOT/$file" "$dir/$file"; then
+      printf 'check-defects: %s: the patched file equals the original\n' "$name" >&2
+      rm -rf "$dir"
+      return 1
+    fi
+    # A fresh timestamp, so that make rebuilds the object whatever the clock.
+    touch "$dir/$file"
   fi
-  if cmp -s "$ROOT/$file" "$dir/$file"; then
-    printf 'check-defects: %s: the patched file equals the original\n' "$name" >&2
-    fail=1
-    return
-  fi
-  # A fresh timestamp, so that make rebuilds the object whatever the clock.
-  touch "$dir/$file"
-  # The control's binaries came along in the copy. A test executable whose path
-  # did not match make's rule exactly would be taken as already built and the
-  # OLD binary run against nothing patched: a green run that planted nothing.
-  # So they are removed, and a path that cannot be built is an error.
-  rm -f "$dir/$BUILD_DIR"/apps/test* "$dir/$BUILD_DIR"/apps/*.a \
-    "$dir/$BUILD_DIR"/apps/*.so*
-  if ( cd "$dir" && "$MAKE_CMD" --no-print-directory test TEST_GATES= \
-      TEST_EXECUTABLES="$BUILD_DIR/apps/$exe" $MARGS ) > "$dir.log" 2>&1; then
-    printf '\033[0;31mcheck-defects: %s: the tests PASSED with the defect planted\033[0m\n' "$name" >&2
-    fail=1
+  what="$exe"
+  case $kind in
+    replay)
+      what="the $exe replay"
+      by="the $exe replay ($expect)"
+      pattern="http invariant broken: $expect"
+      ( cd "$dir" && bounded "$MAKE_CMD" --no-print-directory fuzz-replay \
+          FUZZ_REPLAY_NAMES="$exe" $MARGS ) > "$dir.log" 2>&1
+      rc=$?
+      ;;
+    hpack)
+      by=$exe
+      expect=$exe
+      pattern="is not what tools/hpack/gen_tables.py produces"
+      ( cd "$dir" && bounded "$MAKE_CMD" --no-print-directory check-hpack-tables $MARGS ) \
+        > "$dir.log" 2>&1
+      rc=$?
+      ;;
+    *)
+      by=$expect
+      case $expect in
+        *" @ "*) pattern="\[check: ${expect#* @ }\]" ;;
+        *) pattern="FAILED.*$expect" ;;
+      esac
+      ( cd "$dir" && bounded "$MAKE_CMD" --no-print-directory test TEST_GATES= \
+          TEST_EXECUTABLES="$BUILD_DIR/apps/$exe" $MARGS ) > "$dir.log" 2>&1
+      rc=$?
+      ;;
+  esac
+  ok=1
+  if [ -z "$file" ]; then
+    if [ $rc -eq 0 ]; then
+      printf 'check-defects: control under load: %s passes\n' "$what"
+      ok=0
+    else
+      printf '\033[0;31mcheck-defects: control under load: %s fails with no defect planted (exit %s), so what it "catches" proves nothing\033[0m\n' \
+        "$what" "$rc" >&2
+      tail -40 "$dir.log" >&2
+    fi
+  elif [ $rc -eq 124 ] || [ $rc -eq 137 ]; then
+    printf '\033[0;31mcheck-defects: %s: %s did not finish in %ss; a hang is not a caught defect\033[0m\n' \
+      "$name" "$what" "$LIMIT" >&2
+  elif [ $rc -eq 0 ]; then
+    printf '\033[0;31mcheck-defects: %s: %s PASSED with the defect planted\033[0m\n' "$name" "$what" >&2
   elif grep -q -- "$pattern" "$dir.log"; then
-    printf 'check-defects: %s: caught by %s\n' "$name" "$expect"
+    ok=0
+    printf 'check-defects: %s: caught by %s\n' "$name" "$by"
   else
     printf '\033[0;31mcheck-defects: %s: the run failed, but not in %s - read %s\033[0m\n' \
       "$name" "$expect" "$dir.log" >&2
     tail -20 "$dir.log" >&2
-    trap - EXIT
-    fail=1
+    touch "$QUEUE/keep"
   fi
+  rm -rf "$dir"
+  return $ok
+}
+
+# A worker takes queued items until none is left unclaimed; mkdir makes the
+# claim, so that each item goes to one worker. Its output is kept whole, and
+# the status file, renamed into place last, is what says the item ran.
+worker() {
+  exec < /dev/null
+  item=0
+  while [ "$item" -lt "$queued" ] && [ ! -e "$QUEUE/stop" ]; do
+    item=$((item + 1))
+    [ -d "$QUEUE/$item/claim" ] && continue
+    mkdir "$QUEUE/$item/claim" 2>/dev/null || continue
+    run_one "$item" > "$QUEUE/$item/out" 2> "$QUEUE/$item/err"
+    echo $? > "$QUEUE/$item/status.new"
+    mv "$QUEUE/$item/status.new" "$QUEUE/$item/status"
+  done
+}
+
+# Print item $1's output and count its result.
+collect() {
+  { IFS= read -r name; IFS= read -r kind; IFS= read -r file; } < "$QUEUE/$1/meta"
+  verdict=lost
+  if [ -f "$QUEUE/$1/status" ]; then
+    cat "$QUEUE/$1/out"
+    cat "$QUEUE/$1/err" >&2
+    read -r verdict < "$QUEUE/$1/status"
+  else
+    printf '\033[0;31mcheck-defects: %s: DID NOT RUN: there is no result (its worker was lost, or never reached it)\033[0m\n' \
+      "$name" >&2
+  fi
+  if [ -z "$file" ]; then
+    [ "$verdict" = 0 ] || fail=1
+  elif [ "$verdict" = 0 ]; then
+    caught=$((caught + 1))
+  else
+    failed_plants=$((failed_plants + 1)); fail=1
+  fi
+}
+
+run_queued() {
+  [ "$queued" -gt 0 ] || return 0
+  # The control's programs would come along in every copy. One whose path did
+  # not match make's rule exactly would be taken as already built and the OLD
+  # program run against nothing patched: a green run that planted nothing. So
+  # they are removed, and a path that cannot be built is an error.
+  rm -rf "$SCRATCH/control/$BUILD_DIR"/apps/test* "$SCRATCH/control/$BUILD_DIR"/apps/*.a \
+    "$SCRATCH/control/$BUILD_DIR"/apps/*.so* "$SCRATCH/control/$BUILD_DIR"/apps/fuzz-replay
+  printf 'check-defects: %s plants on %s workers, make -j%s each\n' \
+    "$((total - skipped))" "$WORKERS" "$JOBS"
+  # An interrupted gate lets each worker finish the plant it is on.
+  trap 'touch "$QUEUE/stop"; wait; exit 130' INT TERM HUP
+  pids=''
+  w=0
+  while [ "$w" -lt "$WORKERS" ]; do
+    w=$((w + 1))
+    ( ( worker ); echo $? > "$QUEUE/exit.$w" ) &
+    pids="$pids $w:$!"
+  done
+  next=1
+  while [ "$next" -le "$queued" ]; do
+    if [ -f "$QUEUE/$next/status" ]; then
+      collect "$next"
+      next=$((next + 1))
+      continue
+    fi
+    alive=0
+    for p in $pids; do
+      [ -f "$QUEUE/exit.${p%:*}" ] && continue
+      kill -0 "${p#*:}" 2>/dev/null && alive=1
+    done
+    [ $alive -eq 1 ] || break
+    sleep 1
+  done
+  wait
+  # No worker is left: what has no result now did not run.
+  while [ "$next" -le "$queued" ]; do
+    collect "$next"
+    next=$((next + 1))
+  done
+  w=0
+  while [ "$w" -lt "$WORKERS" ]; do
+    w=$((w + 1))
+    status=none
+    [ -f "$QUEUE/exit.$w" ] && read -r status < "$QUEUE/exit.$w"
+    if [ "$status" != 0 ]; then
+      printf '\033[0;31mcheck-defects: worker %s was lost (exit status %s)\033[0m\n' "$w" "$status" >&2
+      fail=1
+    fi
+  done
+  trap - INT TERM HUP
+  # A log the lines above say to read outlives the gate.
+  [ -e "$QUEUE/keep" ] && trap - EXIT
 }
 
 plant accept-cl-and-te src/http/util.c testParser_request \
@@ -1321,47 +1682,6 @@ plant h2-goaway-debug-over-the-peers-frame-size src/http/h2conn.c testH2conn \
   '  // (section 4.2); the frame writer bounds only by the protocol'"'"'s maximum.
   if (0) {'
 
-# A defect only a fuzz harness's invariant sees: the harness named is replayed
-# over its committed corpus (the fuzz-replay gate), which has to abort with the
-# invariant named.
-replay_plant() {
-  name=$1 file=$2 harness=$3 expect=$4 old=$5 new=$6
-  dir="$SCRATCH/$name"
-  cp -a "$SCRATCH/control" "$dir"
-  mkdir -p "$dir/tests/fuzz/corpus"
-  cp -a "$ROOT/tests/fuzz/corpus/$harness" "$dir/tests/fuzz/corpus/"
-  python3 - "$dir/$file" "$old" "$new" <<'PY'
-import sys
-path, old, new = sys.argv[1:4]
-text = open(path).read()
-if text.count(old) != 1:
-    sys.stderr.write("anchor matched %d times in %s\n" % (text.count(old), path))
-    sys.exit(3)
-open(path, "w").write(text.replace(old, new))
-PY
-  if [ $? -ne 0 ]; then
-    printf 'check-defects: %s: THE PATCH DID NOT APPLY (stale anchor), nothing was tested\n' "$name" >&2
-    fail=1
-    return
-  fi
-  touch "$dir/$file"
-  rm -rf "$dir/$BUILD_DIR"/apps/fuzz-replay "$dir/$BUILD_DIR"/apps/*.a \
-    "$dir/$BUILD_DIR"/apps/*.so*
-  if ( cd "$dir" && "$MAKE_CMD" --no-print-directory fuzz-replay \
-      FUZZ_REPLAY_NAMES="$harness" $MARGS ) > "$dir.log" 2>&1; then
-    printf '\033[0;31mcheck-defects: %s: the replay PASSED with the defect planted\033[0m\n' "$name" >&2
-    fail=1
-  elif grep -q "http invariant broken: $expect" "$dir.log"; then
-    printf 'check-defects: %s: caught by the %s replay (%s)\n' "$name" "$harness" "$expect"
-  else
-    printf '\033[0;31mcheck-defects: %s: the replay failed, but not with "%s" - read %s\033[0m\n' \
-      "$name" "$expect" "$dir.log" >&2
-    tail -20 "$dir.log" >&2
-    trap - EXIT
-    fail=1
-  fi
-}
-
 # Connection credit still held when a stream closes goes back to the
 # connection; without it the window shrinks for good. Seen by the h2 harness's
 # receive-accounting invariant over the held-credit seeds.
@@ -1419,46 +1739,39 @@ replay_plant authority-host-length-past-the-text src/http/authority.c parse \
   *out = a;
   return GHTTP_OK;'
 
-# The generated HPACK tables are checked against the RFC by a gate of their
-# own, not by a unit test: plant a changed Huffman code in a copy and require
-# that gate to fail (and to pass on the copy before it).
-tdir="$SCRATCH/hpack-table-edit"
-cp -a "$SCRATCH/control" "$tdir"
-mkdir -p "$tdir/tools/hpack"
-if ! ( cd "$tdir" && "$MAKE_CMD" --no-print-directory check-hpack-tables $MARGS ) > "$tdir.ctl.log" 2>&1; then
-  printf 'check-defects: check-hpack-tables fails on the unplanted copy; read %s\n' "$tdir.ctl.log" >&2
-  tail -5 "$tdir.ctl.log" >&2
-  fail=1
-else
-  python3 - "$tdir/src/http/hpack_tables.c" <<'PY'
-import re, sys
-p = sys.argv[1]
-t = open(p).read()
-m = re.search(r'0x[0-9a-f]+', t)
-if not m:
-    sys.exit(3)
-i = m.end() - 1
-c = t[i]
-t = t[:i] + ('1' if c != '1' else '2') + t[i+1:]
-open(p, "w").write(t)
-PY
-  if [ $? -ne 0 ]; then
-    printf 'check-defects: hpack-table-edit: THE PATCH DID NOT APPLY\n' >&2
-    fail=1
-  elif ( cd "$tdir" && "$MAKE_CMD" --no-print-directory check-hpack-tables $MARGS ) > "$tdir.log" 2>&1; then
-    printf '\033[0;31mcheck-defects: hpack-table-edit: check-hpack-tables PASSED with a table entry changed\033[0m\n' >&2
-    fail=1
-  elif grep -q "is not what tools/hpack/gen_tables.py produces" "$tdir.log"; then
-    printf 'check-defects: hpack-table-edit: caught by check-hpack-tables\n'
-  else
-    printf '\033[0;31mcheck-defects: hpack-table-edit: failed, but not as the gate fails - read %s\033[0m\n' "$tdir.log" >&2
-    trap - EXIT
-    fail=1
-  fi
-fi
+# One Huffman code changed in the generated HPACK tables, which a gate of their
+# own checks against the RFC, not a unit test.
+hpack_plant hpack-table-edit src/http/hpack_tables.c
 
+# ---- Run what was queued above ---------------------------------------------------
+
+run_queued
+
+# ---- The verdict: the last thing in this file ------------------------------------
+#
+# EVERY plant LINE BELONGS ABOVE THIS BLOCK. This is the only place `fail` is
+# read, and it ends the script with `exit`: a plant written below it never
+# runs, and the count below, of the plant lines in this file against the plants
+# that ran, turns the gate red for it.
+expected=$(grep -cE '^(plant|replay_plant|hpack_plant) ' "$0")
+if [ "$total" -ne "$expected" ]; then
+  printf 'check-defects: %s plant lines in %s, %s of them run: a plant below the verdict, or one that did not run\n' \
+    "$expected" "$0" "$total" >&2
+  fail=1
+fi
+if [ $((caught + skipped + failed_plants)) -ne "$total" ]; then
+  printf 'check-defects: %s plants run, %s caught, %s skipped, %s failed: the counts do not add up\n' \
+    "$total" "$caught" "$skipped" "$failed_plants" >&2
+  fail=1
+fi
 if [ $fail -ne 0 ]; then
-  printf '\033[0;31mcheck-defects: FAILED\033[0m\n' >&2
+  printf '\033[0;31mcheck-defects: FAILED (%s plants, %s caught, %s failed)\033[0m\n' \
+    "$total" "$caught" "$failed_plants" >&2
   exit 1
 fi
+if [ $skipped -gt 0 ]; then
+  printf 'check-defects: %d plants skipped by GHOTI_PLANT_ONLY; this is not the gate\n' "$skipped"
+fi
+printf 'check-defects: %s plants run, %s caught by their named test\n' "$total" "$caught"
 printf '\033[0;32mEvery planted defect turns the unit tests red.\033[0m\n'
+exit 0

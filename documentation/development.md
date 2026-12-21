@@ -8,7 +8,7 @@ src/core/                Result strings, limits default, the allocator
 src/http/                Headers, request and response, parser, writer, shared checks
 tests/unit/              Unit tests (gtest)
 tests/fuzz/              libFuzzer harnesses and seed corpus
-tools/check-defects.sh   The planted-defect gate
+tools/check-defects.sh   The planted-defect gate (check-defects-selftest.sh shows it fail)
 examples/echo.c          A request parsed three bytes at a time, answered by the writer
 ```
 
@@ -37,5 +37,16 @@ byte boundary and expect one answer.
   edit (checked to have changed the file), and requires the tests named for it
   to fail. A control run of the unpatched copy must pass first. Add a defect by
   adding a `plant` call; run only the one executable that holds its test.
+  Plants run side by side, each in a copy of its own: `GHOTI_PLANT_WORKERS` sets
+  how many, by default half the CPUs, or fewer where memory does not hold
+  `GHOTI_PLANT_WORKER_MIB` (1024) for each; the script gives the rule in full. A
+  plant whose worker is lost, or whose result never arrives, counts as not run
+  and fails the gate. A test that fails from load alone would "catch" whatever
+  was planted, so each test program named by a plant also runs once with nothing
+  planted, among the plants, and must pass. Results are printed in the order the
+  plants are listed. `GHOTI_PLANT_ONLY` runs a few by name, for trying new ones.
+- `check-defects-selftest` drives that script with a stand-in for `make` and
+  requires it to turn red for a plant that passes, fails elsewhere, hangs or does
+  not apply, for a lost worker or result, and for a control that fails under load.
 - Two harnesses fuzz: `fuzz_parse` (split independence, limits, allocation
   failure) and `fuzz_roundtrip` (parse, write, parse).

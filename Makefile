@@ -335,7 +335,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects check-oracle check-sanitizer-build check-lifetime-anchors check-gate-targets
+TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects-selftest check-defects check-oracle check-sanitizer-build check-lifetime-anchors check-gate-targets
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -544,7 +544,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 ####################################################################
 
 # General commands
-.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-defects check-hpack-tables
+.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-defects check-defects-selftest check-hpack-tables
 # Release build commands
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch check-sanitizer-build
 # Debug build commands
@@ -818,10 +818,18 @@ check-hpack-tables:
 		|| { printf '\033[0;31mcheck-hpack-tables: tests/hpack_rfc_vectors.h is not what tools/hpack/gen_vectors.py produces from RFC 7541\033[0m\n' >&2; exit 1; }
 	@printf 'check-hpack-tables: the static table, the Huffman code and the Appendix C vectors are RFC 7541 as pinned\n'
 
+# A gate nobody has seen fail is not known to be one: with a stand-in for
+# make, this drives check-defects.sh through a caught plant and each way a
+# plant, a worker or a result can go wrong, and the exit status is required.
+check-defects-selftest: ## Fail unless check-defects.sh turns red for a failing plant
+	@tools/check-defects-selftest.sh
+
 check-defects: ## Fail unless the unit tests catch each planted defect
 check-defects:
 # Not a prerequisite of anything it needs: it copies the tree and builds the
-# copies itself, so it works on a tree nobody has built.
+# copies itself, so it works on a tree nobody has built. How many plants run
+# at once is the script's to say, from GHOTI_PLANT_WORKERS or the machine,
+# whatever this make's -j is.
 	@tools/check-defects.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) CUTIL_PC=$(CUTIL_PC) SECURITY_PC=$(SECURITY_PC) COMPRESS_PC=$(COMPRESS_PC)
 
 test: ## Make and run the unit tests

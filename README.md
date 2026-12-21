@@ -217,7 +217,7 @@ make -C libs/http test PREFIX="$PWD/.local"
 ```
 
 `make test` runs the unit tests and the gates: `check-symbols` (every exported
-symbol carries the version namespace), `check-aliasing`, and `check-defects`,
+symbol carries the version namespace), `check-aliasing`,
 `check-hpack-tables` (the generated HPACK tables are what RFC 7541 says),
 `fuzz-replay` (every fuzz harness built with the ordinary compiler and fed its
 committed corpus once, so the harnesses' invariants run on every commit),
@@ -241,7 +241,9 @@ as resets, an announcement one octet past the frame size, at a client or after
 a GOAWAY, credit returned for stream 0 or a stream never opened, and a closed
 stream keeping its held connection credit, which the HTTP/2 fuzz harness's
 replay has to catch) and
-requires the tests to go red for each, and
+requires the tests to go red for each
+(`GHOTI_PLANT_WORKERS` sets how many run at once),
+`check-defects-selftest`, which shows that gate turning red, and
 `check-oracle`, which parses a generated corpus (valid and invalid) with this
 library and with llhttp, h11 and Go's net/http in one pinned container image
 and requires every disagreement to be explained by a rule in
