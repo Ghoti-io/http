@@ -1739,6 +1739,61 @@ replay_plant authority-host-length-past-the-text src/http/authority.c parse \
   *out = a;
   return GHTTP_OK;'
 
+plant h2-count-last-code-merged src/http/h2conn.c testH2conn \
+  'H2Counts.EachResetIsCountedByItsCodeAndByWhoSentIt' \
+  '  counts[code < GHTTP_H2_COUNT_CODES - 1 ? code : GHTTP_H2_COUNT_CODES - 1]++;' \
+  '  counts[code < GHTTP_H2_COUNT_CODES - 2 ? code : GHTTP_H2_COUNT_CODES - 1]++;'
+
+plant h2-count-own-reset-lost src/http/h2conn.c testH2conn \
+  'H2Counts.WhatTheConnectionSendsOfItselfIsCountedAndReadAfterItFailed' \
+  '  count_code(c->counts.resets_sent, code);
+' \
+  ''
+
+plant h2-count-callers-reset-lost src/http/h2conn.c testH2conn \
+  'H2Counts.EachResetIsCountedByItsCodeAndByWhoSentIt' \
+  '  count_code(c->counts.resets_sent, error_code);
+' \
+  ''
+
+plant h2-count-reset-received-as-sent src/http/h2conn.c testH2conn \
+  'H2Counts.EachResetIsCountedByItsCodeAndByWhoSentIt' \
+  '  count_code(c->counts.resets_received, f->error_code);' \
+  '  count_code(c->counts.resets_sent, f->error_code);'
+
+plant h2-count-failure-goaway-lost src/http/h2conn.c testH2conn \
+  'H2Counts.WhatTheConnectionSendsOfItselfIsCountedAndReadAfterItFailed' \
+  '      count_code(c->counts.goaways_sent, code);
+' \
+  '      ;
+'
+
+plant h2-count-announcement-lost src/http/h2conn.c testH2conn \
+  'H2Counts.AnAnnouncedShutdownIsTwoGoaways' \
+  '  count_code(c->counts.goaways_sent, GHTTP_H2_NO_ERROR);
+' \
+  ''
+
+plant h2-count-shutdown-goaway-lost src/http/h2conn.c testH2conn \
+  'H2Counts.EachGoawayIsCountedByItsCodeAndByWhoSentIt' \
+  '  count_code(c->counts.goaways_sent, error_code);
+' \
+  ''
+
+plant h2-count-goaway-received-before-its-check src/http/h2conn.c testH2conn \
+  'H2Counts.AGoawayThatIsRefusedIsNotCounted' \
+  '  if (c->goaway_received && f->last_stream_id > c->goaway_received_last) {
+    return proto' \
+  '  if (c->goaway_received && f->last_stream_id > c->goaway_received_last) {
+    count_code(c->counts.goaways_received, f->error_code);
+    return proto'
+
+plant h2-counts-size-unset src/http/h2conn.c testH2conn \
+  'H2Counts.NothingIsCountedOnAConnectionThatHasOnlyServed' \
+  '  *out = c->counts;
+  out->size = sizeof(*out);' \
+  '  *out = c->counts;'
+
 # One Huffman code changed in the generated HPACK tables, which a gate of their
 # own checks against the RFC, not a unit test.
 hpack_plant hpack-table-edit src/http/hpack_tables.c

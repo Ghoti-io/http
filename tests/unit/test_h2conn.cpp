@@ -3472,6 +3472,129 @@ TEST(H2Streams, AStreamIsFoundAfterOthersHaveClosedAroundIt) {
   }
 }
 
+// ---- What the connection counts ---------------------------------------------
+
+using Counts = std::vector<uint64_t>;
+
+Counts counted(const uint64_t (&a)[GHTTP_H2_COUNT_CODES]) {
+  return Counts(a, a + GHTTP_H2_COUNT_CODES);
+}
+
+GHTTP_H2Counts counts_of(const GHTTP_H2Conn * c) {
+  GHTTP_H2Counts n;
+  std::memset(&n, 0xa5, sizeof n);
+  EXPECT_EQ(ghttp_h2_conn_counts(c, &n), GHTTP_OK);
+  EXPECT_EQ(n.size, sizeof n);
+  return n;
+}
+
+/** How many of each code, from (code, how many) pairs. */
+Counts tally(std::initializer_list<std::pair<uint32_t, uint64_t>> l) {
+  Counts n(GHTTP_H2_COUNT_CODES, 0);
+  for (auto & e : l) n[e.first] = e.second;
+  return n;
+}
+
+/** Codes 0 to 13, code i given i + 1 times, and three that are none of them. */
+std::vector<uint32_t> codes_to_send() {
+  std::vector<uint32_t> v;
+  for (uint32_t code = 0; code <= GHTTP_H2_HTTP_1_1_REQUIRED; code++) {
+    v.insert(v.end(), code + 1, code);
+  }
+  v.insert(v.end(), {14u, 0x1000u, UINT32_MAX});
+  return v;
+}
+Counts expected_of_those() {
+  Counts n;
+  for (uint64_t code = 0; code <= GHTTP_H2_HTTP_1_1_REQUIRED; code++) n.push_back(code + 1);
+  n.push_back(3);
+  return n;
+}
+
+TEST(H2Counts, NothingIsCountedOnAConnectionThatHasOnlyServed) {
+  OpenServer o;
+  o.request(1);
+  o.feed(ping());
+  GHTTP_H2Counts n = counts_of(o.s.c);
+  EXPECT_EQ(counted(n.resets_sent), tally({}));
+  EXPECT_EQ(counted(n.resets_received), tally({}));
+  EXPECT_EQ(counted(n.goaways_sent), tally({}));
+  EXPECT_EQ(counted(n.goaways_received), tally({}));
+  EXPECT_EQ(ghttp_h2_conn_counts(nullptr, &n), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_h2_conn_counts(o.s.c, nullptr), GHTTP_ERR_INVALID);
+}
+
+TEST(H2Counts, EachResetIsCountedByItsCodeAndByWhoSentIt) {
+  GHTTP_H2Limits l = limits();
+  l.max_rst_per_interval = 1000;
+  OpenServer sent(l), received(l);
+  uint32_t id = 1;
+  for (uint32_t code : codes_to_send()) {
+    sent.request(id, request_list("POST"), END_HEADERS);
+    ASSERT_EQ(ghttp_h2_conn_reset_stream(sent.s.c, id, code), GHTTP_OK) << code;
+    received.request(id, request_list("POST"), END_HEADERS);
+    ASSERT_EQ(received.feed(rst(id, code)).size(), 1u) << code;
+    // The second ends nothing, and is not counted.
+    ASSERT_EQ(received.feed(rst(id, code)).size(), 0u) << code;
+    id += 2;
+  }
+  GHTTP_H2Counts n = counts_of(sent.s.c);
+  EXPECT_EQ(counted(n.resets_sent), expected_of_those());
+  EXPECT_EQ(counted(n.resets_received), tally({}));
+  EXPECT_EQ(counted(n.goaways_sent), tally({}));
+  n = counts_of(received.s.c);
+  EXPECT_EQ(counted(n.resets_received), expected_of_those());
+  EXPECT_EQ(counted(n.resets_sent), tally({}));
+  EXPECT_EQ(counted(n.goaways_received), tally({}));
+}
+
+TEST(H2Counts, EachGoawayIsCountedByItsCodeAndByWhoSentIt) {
+  OpenServer sent, received;
+  for (uint32_t code : codes_to_send()) {
+    ASSERT_EQ(ghttp_h2_conn_shutdown(sent.s.c, code, nullptr, 0), GHTTP_OK) << code;
+    ASSERT_EQ(received.feed(goaway(0, code)).size(), 1u) << code;
+  }
+  GHTTP_H2Counts n = counts_of(sent.s.c);
+  EXPECT_EQ(counted(n.goaways_sent), expected_of_those());
+  EXPECT_EQ(counted(n.goaways_received), tally({}));
+  EXPECT_EQ(counted(n.resets_sent), tally({}));
+  n = counts_of(received.s.c);
+  EXPECT_EQ(counted(n.goaways_received), expected_of_those());
+  EXPECT_EQ(counted(n.goaways_sent), tally({}));
+  EXPECT_EQ(counted(n.resets_received), tally({}));
+}
+
+TEST(H2Counts, AnAnnouncedShutdownIsTwoGoaways) {
+  OpenServer o;
+  ASSERT_EQ(ghttp_h2_conn_announce_shutdown(o.s.c, nullptr, 0), GHTTP_OK);
+  EXPECT_EQ(counted(counts_of(o.s.c).goaways_sent), tally({{GHTTP_H2_NO_ERROR, 1}}));
+  ASSERT_EQ(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_NO_ERROR, nullptr, 0), GHTTP_OK);
+  EXPECT_EQ(counted(counts_of(o.s.c).goaways_sent), tally({{GHTTP_H2_NO_ERROR, 2}}));
+}
+
+TEST(H2Counts, WhatTheConnectionSendsOfItselfIsCountedAndReadAfterItFailed) {
+  OpenServer o;
+  // A stream error: a request without its :path.
+  o.request(1, {{":method", "GET"}, {":scheme", "https"}});
+  EXPECT_EQ(rst_code(o.wrote(), 1), static_cast<int>(GHTTP_H2_PROTOCOL_ERROR));
+  EXPECT_EQ(counted(counts_of(o.s.c).resets_sent), tally({{GHTTP_H2_PROTOCOL_ERROR, 1}}));
+  // A connection error: a WINDOW_UPDATE past the largest window.
+  o.feed(window_update(0, 0x7fffffff));
+  EXPECT_EQ(goaway_code(o.wrote()), static_cast<int>(GHTTP_H2_FLOW_CONTROL_ERROR));
+  // A failed connection sends nothing more, and counts nothing more.
+  EXPECT_NE(ghttp_h2_conn_shutdown(o.s.c, GHTTP_H2_CANCEL, nullptr, 0), GHTTP_OK);
+  GHTTP_H2Counts n = counts_of(o.s.c);
+  EXPECT_EQ(counted(n.goaways_sent), tally({{GHTTP_H2_FLOW_CONTROL_ERROR, 1}}));
+  EXPECT_EQ(counted(n.resets_sent), tally({{GHTTP_H2_PROTOCOL_ERROR, 1}}));
+}
+
+TEST(H2Counts, AGoawayThatIsRefusedIsNotCounted) {
+  OpenServer o;
+  ASSERT_EQ(o.feed(goaway(1, GHTTP_H2_NO_ERROR)).size(), 1u);
+  o.feed(goaway(3, GHTTP_H2_CANCEL));  // raises the last stream id
+  EXPECT_EQ(counted(counts_of(o.s.c).goaways_received), tally({{GHTTP_H2_NO_ERROR, 1}}));
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

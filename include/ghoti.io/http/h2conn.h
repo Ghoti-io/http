@@ -475,6 +475,26 @@ typedef struct GHTTP_H2Pending {
   uint64_t reserved[2];
 } GHTTP_H2Pending;
 
+/**
+ * The slots of each array of GHTTP_H2Counts: one for each error code of RFC
+ * 9113 section 7 (GHTTP_H2ErrorCode, 0 to 13), and the last for every other.
+ */
+#define GHTTP_H2_COUNT_CODES 15
+
+/** What ghttp_h2_conn_counts() reports, each by error code. */
+typedef struct GHTTP_H2Counts {
+  size_t size;  ///< sizeof(GHTTP_H2Counts) as the library wrote it.
+  /** RST_STREAM frames queued: the caller's, and the connection's own. */
+  uint64_t resets_sent[GHTTP_H2_COUNT_CODES];
+  /** RST_STREAM frames that ended a stream: each reported as
+   *  GHTTP_H2_EVENT_STREAM_RESET. One for a stream already ended is not. */
+  uint64_t resets_received[GHTTP_H2_COUNT_CODES];
+  /** GOAWAY frames queued: the caller's, and the one a failure queues. */
+  uint64_t goaways_sent[GHTTP_H2_COUNT_CODES];
+  /** GOAWAY frames received and valid. */
+  uint64_t goaways_received[GHTTP_H2_COUNT_CODES];
+} GHTTP_H2Counts;
+
 GHTTP_API GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
     GHTTP_H2Role role, const GHTTP_H2Limits * limits, GHTTP_H2Conn ** out);
 
@@ -530,6 +550,18 @@ GHTTP_API GHTTP_Result ghttp_h2_conn_finish(const GHTTP_H2Conn * conn);
  */
 GHTTP_API GHTTP_Result ghttp_h2_conn_pending(
     const GHTTP_H2Conn * conn, GHTTP_H2Pending * out);
+
+/**
+ * The RST_STREAM and GOAWAY frames of the connection so far, for a caller that
+ * keeps statistics. The counts only rise, and can still be read once the
+ * connection has failed: the GOAWAY that a failure queues is among them.
+ *
+ * @param[out] out Written whole.
+ * @return GHTTP_OK, or GHTTP_ERR_INVALID for a NULL argument (nothing is
+ *   written then).
+ */
+GHTTP_API GHTTP_Result ghttp_h2_conn_counts(
+    const GHTTP_H2Conn * conn, GHTTP_H2Counts * out);
 
 /**
  * The request of the last GHTTP_H2_EVENT_HEADERS at a server. Valid until the

@@ -163,6 +163,8 @@ struct GHTTP_H2Conn {
   uint32_t n_extension;
   uint32_t n_ignored_wu;
 
+  GHTTP_H2Counts counts;  // RST_STREAM and GOAWAY frames, for the caller
+
   GHTTP_H2ExtensionFn ext_fn;
   void * ext_ctx;
 
@@ -249,6 +251,11 @@ static bool goaway_fits(const GHTTP_H2Conn * c, size_t debug_len) {
       && frame <= c->limits.max_buffered_bytes - out;
 }
 
+/** One more frame that carried @p code. */
+static void count_code(uint64_t * counts, uint32_t code) {
+  counts[code < GHTTP_H2_COUNT_CODES - 1 ? code : GHTTP_H2_COUNT_CODES - 1]++;
+}
+
 /** End the connection: record why, queue GOAWAY. Always returns @p r. */
 static GHTTP_Result conn_fail(GHTTP_H2Conn * c, uint32_t code,
     const char * reason, GHTTP_Result r) {
@@ -259,7 +266,10 @@ static GHTTP_Result conn_fail(GHTTP_H2Conn * c, uint32_t code,
     // Best effort: if even this cannot be allocated the connection is closed
     // without it.
     uint32_t last = goaway_id(c);
-    (void)ghttp_h2_write_goaway(c->out, last, code, reason, strlen(reason));
+    if (ghttp_h2_write_goaway(c->out, last, code, reason, strlen(reason))
+        == GHTTP_OK) {
+      count_code(c->counts.goaways_sent, code);
+    }
     c->goaway_sent = true;
     c->goaway_sent_last = last;
   }
@@ -492,6 +502,7 @@ static GHTTP_Result reset_and_report(GHTTP_H2Conn * c, uint32_t id,
   if (ghttp_h2_write_rst_stream(c->out, id, code) != GHTTP_OK) {
     return oom(c);
   }
+  count_code(c->counts.resets_sent, code);
   GHTTP_Result r = stream_remove(c, id, how);
   if (r != GHTTP_OK) {
     return r;
@@ -1137,6 +1148,7 @@ static GHTTP_Result on_rst(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
     case SS_ACTIVE:
       break;
   }
+  count_code(c->counts.resets_received, f->error_code);
   GHTTP_Result r = stream_remove(c, id, HOW_RECV_RST);
   if (r != GHTTP_OK) {
     return r;
@@ -1340,6 +1352,7 @@ static GHTTP_Result on_goaway(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   if (c->goaway_received && f->last_stream_id > c->goaway_received_last) {
     return proto(c, "GOAWAY last stream id increased");  // section 6.8
   }
+  count_code(c->counts.goaways_received, f->error_code);
   c->goaway_received = true;
   c->goaway_received_last = f->last_stream_id;
   // Streams this endpoint opened beyond the last one processed will not be
@@ -1739,6 +1752,16 @@ const GHTTP_Response * ghttp_h2_conn_response(const GHTTP_H2Conn * c) {
 
 const GHTTP_Headers * ghttp_h2_conn_trailers(const GHTTP_H2Conn * c) {
   return c ? c->trailers : NULL;
+}
+
+GHTTP_Result ghttp_h2_conn_counts(
+    const GHTTP_H2Conn * c, GHTTP_H2Counts * out) {
+  if (!c || !out) {
+    return GHTTP_ERR_INVALID;
+  }
+  *out = c->counts;
+  out->size = sizeof(*out);
+  return GHTTP_OK;
 }
 
 GHTTP_Result ghttp_h2_conn_error(
@@ -2164,6 +2187,7 @@ GHTTP_Result ghttp_h2_conn_reset_stream(
   if (ghttp_h2_write_rst_stream(c->out, stream_id, error_code) != GHTTP_OK) {
     return oom(c);
   }
+  count_code(c->counts.resets_sent, error_code);
   if (c->hb_active && c->hb_stream == stream_id) {
     c->hb_kind = KIND_DISCARD;  // its block is still arriving: decode it, drop it
   }
@@ -2234,6 +2258,7 @@ GHTTP_Result ghttp_h2_conn_announce_shutdown(
   // Every stream id is at or below it, so streams the client opened before it
   // saw the frame are still accepted; ghttp_h2_conn_shutdown() later names
   // the real last one (goaway_id() takes the lower of the two).
+  count_code(c->counts.goaways_sent, GHTTP_H2_NO_ERROR);
   c->goaway_sent = true;
   c->goaway_sent_last = GHTTP_H2_MAX_STREAM_ID;
   return GHTTP_OK;
@@ -2263,6 +2288,7 @@ GHTTP_Result ghttp_h2_conn_shutdown(GHTTP_H2Conn * c, uint32_t error_code,
   if (r != GHTTP_OK) {
     return r;
   }
+  count_code(c->counts.goaways_sent, error_code);
   c->goaway_sent = true;
   c->goaway_sent_last = last;
   return GHTTP_OK;
