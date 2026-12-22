@@ -84,7 +84,7 @@ te-obs-fold	*	error/*	policy	an obsolete line fold is refused (section 5.2 allow
 obs-fold	*	error/*	policy	an obsolete line fold is refused (section 5.2 allows that or unfolding it); the reference unfolds it
 obs-fold-tab	*	error/*	policy	an obsolete line fold is refused (section 5.2 allows that or unfolding it); the reference unfolds it
 rfc9112-5.2	*	error/*	policy	an obsolete line fold is refused (section 5.2 allows that or unfolding it); the reference unfolds it
-cl-overflow	h11	error/incomplete	ref-limit	a Content-Length above 64 bits is refused at the head; h11 has no limit and waits for the body
+cl-overflow|seed:head-length-*	h11	error/incomplete	ref-limit	a Content-Length above 64 bits is refused at the head; h11 has no limit and waits for the body
 cl-max	h11	error/incomplete	ref-limit	a Content-Length over this library's max_body_bytes is refused at the head
 cl-2-64	h11	error/incomplete	ref-limit	a Content-Length above 64 bits is refused at the head
 chunk-huge	*	error/incomplete	ref-limit	a chunk size over max_chunk_size is refused at its line; the reference waits for the data
