@@ -1788,6 +1788,13 @@ plant h2-count-goaway-received-before-its-check src/http/h2conn.c testH2conn \
     count_code(c->counts.goaways_received, f->error_code);
     return proto'
 
+plant h2-count-goaway-not-written src/http/h2conn.c testH2conn \
+  'H2SplitCredit.AnAllocationRefusedByTheAnnouncementOrASplitConsumeIsOom' \
+  '        == GHTTP_OK) {
+      count_code(c->counts.goaways_sent, code);' \
+  '        != GHTTP_ERR_INVALID) {
+      count_code(c->counts.goaways_sent, code);'
+
 plant h2-counts-size-unset src/http/h2conn.c testH2conn \
   'H2Counts.NothingIsCountedOnAConnectionThatHasOnlyServed' \
   '  *out = c->counts;

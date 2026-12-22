@@ -2739,6 +2739,8 @@ struct OomRun {
   GHTTP_Result r = GHTTP_OK;
   GHTTP_Result conn = GHTTP_OK;  // ghttp_h2_conn_error afterwards
   size_t live = 0;     // blocks left after destroy
+  uint64_t counted = 0;  // GOAWAYs counted as sent
+  size_t written = 0;    // GOAWAYs in the output
 };
 
 /**
@@ -2778,6 +2780,14 @@ OomRun oom_run(OomOp op, size_t pings, size_t fail_at) {
       }
       out.after = fa.requests();
       out.conn = ghttp_h2_conn_error(c, nullptr, nullptr);
+      GHTTP_H2Counts n;
+      EXPECT_EQ(ghttp_h2_conn_counts(c, &n), GHTTP_OK);
+      for (uint64_t v : n.goaways_sent) out.counted += v;
+      size_t len = 0;
+      const uint8_t * bytes = ghttp_h2_conn_output(c, &len);
+      for (const OutFrame & f : parse_frames(std::string(bytes, bytes + len))) {
+        out.written += f.type == GHTTP_H2_GOAWAY;
+      }
     }
   }
   fa.stop_failing();
@@ -2807,6 +2817,7 @@ TEST(H2SplitCredit, AnAllocationRefusedByTheAnnouncementOrASplitConsumeIsOom) {
         EXPECT_EQ(got.r, GHTTP_ERR_OOM) << static_cast<int>(op) << " " << pings << " " << k;
         EXPECT_EQ(got.conn, GHTTP_ERR_OOM);
         EXPECT_EQ(got.live, 0u) << "leak";
+        EXPECT_EQ(got.counted, got.written) << "a GOAWAY that was not written was counted";
         refused++;
       }
     }
