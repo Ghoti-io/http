@@ -27,6 +27,25 @@
  * the compress and image libraries use. One definition across the suite means
  * an allocator written for any of them works with all of them, rather than
  * needing a near-identical copy per library.
+ *
+ * ### What the library received, and where it is kept
+ *
+ * Octets received, what was decoded from them (unmasked, decompressed, a
+ * field's value), and octets given to be sent are kept in blocks from the
+ * allocator an object was created with, and nowhere else once a call has
+ * returned. A call that works on some of them in an array of its own on the
+ * stack overwrites the octets it used before it returns, whether it succeeds
+ * or fails. So an allocator that overwrites a block before it releases or
+ * moves it leaves nothing behind once the objects have been destroyed.
+ *
+ * Until then a block may hold octets of a message that has ended: storage that
+ * is reused (a buffer, a decoder's scratch, a dynamic table) is not cleared in
+ * between, and reaches the allocator when it grows, is trimmed, or its object
+ * is destroyed. Processor registers are outside this, and so is what the
+ * system saves of them: at a signal, at a context switch, or in the dynamic
+ * linker, which saves the vector registers on the stack the first time a
+ * function of another library is called (not when the program binds them all
+ * at its start: `-z now`, or `LD_BIND_NOW`). So is every copy the caller makes.
  */
 
 #ifndef GHOTI_IO_GHTTP_ALLOCATOR_H

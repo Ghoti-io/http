@@ -32,6 +32,7 @@
 #include "h2_internal.h"
 #include "http_internal.h"
 #include <ghoti.io/cutil/allocator.h>
+#include <ghoti.io/security/secret.h>
 #include <string.h>
 
 static bool is_lower_tchar(unsigned char c) {
@@ -560,6 +561,9 @@ static GHTTP_Result add_lowered(const GHTTP_Allocator * alloc,
   }
   GHTTP_Result r =
       ghttp_headers_add_raw(list, name, f->name_len, f->value, f->value_len);
+  if (!heap) {
+    (void)gsec_wipe(stack, f->name_len);
+  }
   gcu_allocator_free(alloc, heap);
   return r;
 }

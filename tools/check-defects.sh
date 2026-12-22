@@ -1170,10 +1170,10 @@ plant ws-accept-guid-wrong include/ghoti.io/http/ws_handshake.h testWs_handshake
 plant ws-deflate-fragment-held src/http/ws_deflate.c testWs_deflate \
   'WsDeflate.AFragmentCarriesItsOwnDataAndStaysWithinTheQueuesBound @ deflate-fragment-held' \
     '  for (;;) {
-    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_buffer_t dst = {piece, PIECE, 0};
     gcomp_status_t s = gcomp_encoder_flush(' \
     '  while (fin) {
-    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_buffer_t dst = {piece, PIECE, 0};
     gcomp_status_t s = gcomp_encoder_flush('
 
 plant ws-inflate-unbounded src/http/ws_deflate.c testWs_deflate \
@@ -1289,12 +1289,8 @@ plant ws-no-pong-after-own-close src/http/ws_conn.c testWs_conn \
 
 plant ws-close-not-forced src/http/ws_conn.c testWs_conn \
   'WsConn.ACloseIsQueuedWhateverTheQueueHolds_Rfc6455_5_5_1 @ ws-close-not-forced' \
-  '  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);
-  if (r == GHTTP_OK) {
-    c->close_sent = true;' \
-  '  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, false);
-  if (r == GHTTP_OK) {
-    c->close_sent = true;'
+  '    r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);' \
+  '    r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, false);'
 
 plant ws-426-no-upgrade src/http/ws_handshake.c testWs_handshake \
   'WsServerHandshake.EachWayARequestCanBeWrongIsRefusedWithItsStatus @ ws-426-no-upgrade' \
@@ -1868,6 +1864,85 @@ plant h2-counts-size-unset src/http/h2conn.c testH2conn \
   '  *out = c->counts;
   out->size = sizeof(*out);' \
   '  *out = c->counts;'
+
+# What stood on the stack and is overwritten: each overwriting left out, or made
+# to cover less than was written.
+plant ws-unmasked-piece-left src/http/ws_conn.c testWiping \
+  'Wiping.AMaskedPayloadIsNotLeft @ wipe-unmask' \
+  '  (void)gsec_wipe(piece, touched);' \
+  '  (void)touched;'
+
+plant ws-unmasked-piece-left-by-the-longest src/http/ws_conn.c testWiping \
+  'Wiping.AMaskedPayloadIsNotLeft @ wipe-unmask' \
+  '          *touched = k > *touched ? k : *touched;' \
+  '          *touched = k;'
+
+plant ws-unmasked-piece-left-on-error src/http/ws_conn.c testWiping \
+  'Wiping.AMaskedPayloadIsNotLeftWhenTheConnectionFails @ wipe-unmask-error' \
+  '  (void)gsec_wipe(piece, touched);' \
+  '  if (r == GHTTP_OK) {
+    (void)gsec_wipe(piece, touched);
+  }'
+
+plant ws-inflated-piece-left src/http/ws_deflate.c testWiping \
+  'Wiping.WhatWasInflatedIsNotLeft @ wipe-inflate' \
+  '      inflate_through(d, in, n, out, stop, used, more, piece, &touched);
+  (void)gsec_wipe(piece, touched);' \
+  '      inflate_through(d, in, n, out, stop, used, more, piece, &touched);'
+
+plant ws-inflated-piece-left-by-the-longest src/http/ws_deflate.c testWiping \
+  'Wiping.WhatWasInflatedIsNotLeft @ wipe-inflate' \
+  '  if (n > *touched) {' \
+  '  if (n > 0) {'
+
+plant ws-inflated-piece-left-on-limit src/http/ws_deflate.c testWiping \
+  'Wiping.WhatWasInflatedIsNotLeftWhenAPartOrALimitStopsIt @ wipe-inflate-error' \
+  '      inflate_through(d, in, n, out, stop, used, more, piece, &touched);
+  (void)gsec_wipe(piece, touched);' \
+  '      inflate_through(d, in, n, out, stop, used, more, piece, &touched);
+  (void)gsec_wipe(piece, r == GHTTP_OK ? touched : 0);'
+
+plant ws-inflated-piece-left-on-corrupt src/http/ws_deflate.c testWiping \
+  'Wiping.WhatWasInflatedIsNotLeftWhenTheDataIsCorrupt @ wipe-inflate-corrupt' \
+  '    touch(touched, s, dst.used, PIECE_SURPLUS, want);
+    if (s != GCOMP_OK) {
+      return from_gcomp(s);
+    }' \
+  '    if (s != GCOMP_OK) {
+      return from_gcomp(s);
+    }
+    touch(touched, s, dst.used, PIECE_SURPLUS, want);'
+
+plant ws-masked-piece-left src/http/ws_conn.c testWiping \
+  'Wiping.AMessageSentIsNotLeft @ wipe-mask' \
+  '    (void)gsec_wipe(tmp, len < sizeof(tmp) ? len : sizeof(tmp));' \
+  ''
+
+plant ws-deflated-piece-left src/http/ws_deflate.c testWiping \
+  'Wiping.ACompressedMessageSentIsNotLeft @ wipe-deflate' \
+  '  GHTTP_Result r = compress_through(d, in, n, fin, out, piece, &touched);
+  (void)gsec_wipe(piece, touched);' \
+  '  GHTTP_Result r = compress_through(d, in, n, fin, out, piece, &touched);'
+
+plant ws-close-reason-left src/http/ws_conn.c testWiping \
+  'Wiping.TheReasonOfACloseSentIsNotLeft @ wipe-close-reason' \
+  '  (void)gsec_wipe(body, n);' \
+  ''
+
+plant ws-key-left src/http/ws_handshake.c testWiping \
+  'Wiping.AHandshakesKeyIsNotLeft @ wipe-key' \
+  '  (void)gsec_wipe(in, sizeof(in));' \
+  ''
+
+plant ws-key-decoded-left src/http/ws_handshake.c testWiping \
+  'Wiping.AHandshakesKeyIsNotLeft @ wipe-key-decoded' \
+  '  (void)gsec_wipe(raw, sizeof(raw));' \
+  ''
+
+plant h2-lowered-name-left src/http/h2msg.c testWiping \
+  'Wiping.AFieldNameLoweredForHttp2IsNotLeft @ wipe-field-name' \
+  '    (void)gsec_wipe(stack, f->name_len);' \
+  ''
 
 # One Huffman code changed in the generated HPACK tables, which a gate of their
 # own checks against the RFC, not a unit test.

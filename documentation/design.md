@@ -268,6 +268,46 @@ application knows which of its resets the peer provoked.
 - *One count.* The peer's resets, the connection's own and the application's
   share `max_rst_per_interval`, so no mix of them gets more than the limit.
 
+## Nothing received is left outside the allocator
+
+**Need.** An application that must not leave credentials or messages in memory
+gives an allocator that overwrites what it frees. That reaches every block, and
+nothing on a thread's stack: the WebSocket codec unmasks through a 512-octet
+piece there and inflates through one of 8 KiB, and the last of each stayed until
+some later call happened to write over it.
+
+**Provided.** The contract in `allocator.h`: what was received, what was decoded
+from it and what is given to be sent is in the allocator's blocks and nowhere
+else once a call has returned.
+
+**Decisions.**
+
+- *Every way out, by having one.* The function that owns a piece passes it to
+  the one that does the work and overwrites it when that returns, so an error
+  cannot go around it.
+- *What was used, not the array.* The work reports the most octets it ever put
+  in the piece, and that many are overwritten, once a call. A 20-octet message
+  pays for 20. The decompressor may write a few octets past what it reports,
+  because it copies in whole words; 64 more are covered for that, and on an
+  error, everything it was given.
+- *An unmasked payload is not copied.* A client reads the server's frames where
+  the caller has them, so there is no piece.
+- *What is sent counts too*: the piece a client masks through (its key goes in
+  the same frame, so masked is not hidden), the compressor's, a Close's reason,
+  and a field name lowered for HTTP/2.
+- *`gsec_wipe()`* does the overwriting; the compiler cannot remove it.
+- *Reused storage is not cleared between messages.* The allocator sees the block
+  when it grows, is trimmed or is destroyed, and an application that wants a
+  message gone sooner ends the connection. Clearing every buffer on reuse would
+  charge every message of every application for it.
+
+The test puts a secret through each codec on a stack of the test's own and then
+searches the whole process's memory for it. It found one more place, which is
+not the library's: with lazy binding, the first call of a function in another
+library has the dynamic linker save the vector registers on the stack, and what
+a copy had left in them with it. A program that binds everything at its start
+(`-z now`) has no such call; `allocator.h` says so.
+
 ## Reference containers
 
 The container engine, not the gate, owns a running reference, so a gate that is

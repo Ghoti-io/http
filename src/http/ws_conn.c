@@ -40,6 +40,7 @@
 #include "ws_internal.h"
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/security/random.h>
+#include <ghoti.io/security/secret.h>
 #include <string.h>
 
 /** Payload is unmasked and processed this much at a time. */
@@ -296,6 +297,8 @@ static GHTTP_Result queue_frame(GHTTP_WsConn * c, uint8_t opcode, bool fin,
       r = ghttp_buffer_append(c->out, tmp, k);
       off += k;
     }
+    // Masked, but the key is in the frame's header, so it is still the payload.
+    (void)gsec_wipe(tmp, len < sizeof(tmp) ? len : sizeof(tmp));
   } else if (r == GHTTP_OK) {
     r = ghttp_buffer_append(c->out, payload, len);
   }
@@ -898,11 +901,13 @@ static GHTTP_Result resume(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   return GHTTP_OK;
 }
 
-GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
-    size_t * consumed, GHTTP_WsEvent * event) {
-  if (!c || (!data && len > 0) || !consumed || !event) {
-    return GHTTP_ERR_INVALID;
-  }
+/**
+ * ghttp_ws_conn_feed(), its arguments checked. A masked payload is unmasked in
+ * @p piece, PIECE octets, and @p touched is raised to how many of them have
+ * held some: the caller overwrites those, however this returns.
+ */
+static GHTTP_Result feed_octets(GHTTP_WsConn * c, const uint8_t * in, size_t len,
+    size_t * consumed, GHTTP_WsEvent * event, uint8_t * piece, size_t * touched) {
   *consumed = 0;
   memset(event, 0, sizeof(*event));
   event->size = sizeof(*event);
@@ -934,7 +939,6 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
   if (r != GHTTP_OK || event->type != GHTTP_WS_EVENT_NEED_MORE) {
     return r;
   }
-  const uint8_t * in = data;
   size_t i = 0;
   // A frame whose last octet a part ended is not over until its end is
   // handled, which takes no input.
@@ -965,15 +969,17 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
       uint64_t left = c->fh.payload_len - c->payload_done;
       size_t take = len - i < left ? len - i : (size_t)left;
       while (take > 0) {
-        uint8_t piece[PIECE];
-        size_t k = take < sizeof(piece) ? take : sizeof(piece);
-        memcpy(piece, in + i, k);
+        size_t k = take < PIECE ? take : PIECE;
+        const uint8_t * payload = in + i;
         if (c->fh.masked) {
+          *touched = k > *touched ? k : *touched;
+          memcpy(piece, in + i, k);
           ghttp_ws_mask(piece, k, c->fh.mask_key, c->payload_done);
+          payload = piece;
         }
         size_t used = k;
         bool part = false;
-        r = on_payload(c, piece, k, &used, &part);
+        r = on_payload(c, payload, k, &used, &part);
         i += used;
         take -= used;
         c->payload_done += used;
@@ -1002,6 +1008,20 @@ GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
   }
   *consumed = i;
   return GHTTP_OK;
+}
+
+GHTTP_Result ghttp_ws_conn_feed(GHTTP_WsConn * c, const void * data, size_t len,
+    size_t * consumed, GHTTP_WsEvent * event) {
+  if (!c || (!data && len > 0) || !consumed || !event) {
+    return GHTTP_ERR_INVALID;
+  }
+  // One piece for the whole call, so that it is overwritten once and not for
+  // every piece of the payload.
+  uint8_t piece[PIECE];
+  size_t touched = 0;
+  GHTTP_Result r = feed_octets(c, data, len, consumed, event, piece, &touched);
+  (void)gsec_wipe(piece, touched);
+  return r;
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,14 +1203,14 @@ GHTTP_Result ghttp_ws_conn_close(GHTTP_WsConn * c, uint16_t code,
   const uint8_t * kp = NULL;
   if (c->role == GHTTP_WS_CLIENT) {
     r = draw_key(c, key);
-    if (r != GHTTP_OK) {
-      return r;
-    }
     kp = key;
   }
-  // Forced: the Close is the one frame an endpoint must always be able to
-  // send (RFC 6455 section 5.5.1), and there is at most one.
-  r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);
+  if (r == GHTTP_OK) {
+    // Forced: the Close is the one frame an endpoint must always be able to
+    // send (RFC 6455 section 5.5.1), and there is at most one.
+    r = queue_frame(c, GHTTP_WS_OP_CLOSE, true, false, body, n, kp, true);
+  }
+  (void)gsec_wipe(body, n);
   if (r == GHTTP_OK) {
     c->close_sent = true;
   }

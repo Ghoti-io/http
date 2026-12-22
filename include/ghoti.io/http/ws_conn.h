@@ -100,6 +100,14 @@
  * caller that takes the output after every event, as the loop above does, sees
  * one Pong per Ping.
  *
+ * ### What is left behind
+ *
+ * Messages, control payloads and compressed data are held in blocks from the
+ * connection's allocator. The pieces that a call unmasks, compresses or
+ * decompresses through on the stack are overwritten before it returns, on an
+ * error too, so an allocator that overwrites what it frees covers all of it
+ * (allocator.h).
+ *
  * ### Extension seams
  *
  * Extensions other than permessage-deflate are negotiated through the hook of

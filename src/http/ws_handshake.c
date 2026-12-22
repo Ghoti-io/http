@@ -36,6 +36,7 @@
 #include "ws_internal.h"
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/security/random.h>
+#include <ghoti.io/security/secret.h>
 #include <ghoti.io/security/sha1.h>
 #include <stdio.h>
 #include <string.h>
@@ -135,7 +136,9 @@ int ghttp_ws_key_is_valid(const char * key, size_t len) {
     return 0;
   }
   uint8_t raw[18];
-  return ghttp_ws_base64_decode(key, len, raw, sizeof(raw)) == 16;
+  int valid = ghttp_ws_base64_decode(key, len, raw, sizeof(raw)) == 16;
+  (void)gsec_wipe(raw, sizeof(raw));
+  return valid;
 }
 
 GHTTP_Result ghttp_ws_accept_key(
@@ -147,7 +150,9 @@ GHTTP_Result ghttp_ws_accept_key(
   memcpy(in, key, len);
   memcpy(in + len, GHTTP_WS_GUID, sizeof(GHTTP_WS_GUID) - 1);
   unsigned char digest[GSEC_SHA1_DIGEST_LEN];
-  if (gsec_sha1(in, sizeof(in), digest) != GSEC_OK) {
+  GSEC_Result hashed = gsec_sha1(in, sizeof(in), digest);
+  (void)gsec_wipe(in, sizeof(in));
+  if (hashed != GSEC_OK) {
     return GHTTP_ERR_INTERNAL;
   }
   ghttp_ws_base64_encode(digest, sizeof(digest), accept);

@@ -39,6 +39,7 @@
 #include <ghoti.io/compress/registry.h>
 #include <ghoti.io/compress/stream.h>
 #include <ghoti.io/cutil/allocator.h>
+#include <ghoti.io/security/secret.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -256,6 +257,11 @@ GHTTP_Result ghttp_ws_deflate_format(const GHTTP_WsDeflateParams * p,
 
 /** The scratch the compressor and decompressor write through. */
 #define PIECE 8192u
+/**
+ * How far past the octets it reports the decompressor may have written: it
+ * copies a match in whole words, and leaves the last one's surplus behind.
+ */
+#define PIECE_SURPLUS 64u
 /** What RFC 7692 section 7.2.1 removes and section 7.2.2 puts back. */
 static const uint8_t TRAILER[4] = {0x00, 0x00, 0xff, 0xff};
 /** Output that no ratio refuses, so that a few octets of input may still make a short message. */
@@ -399,6 +405,19 @@ static GHTTP_Result make_decoder(GHTTP_WsDeflate * d) {
   return from_gcomp(s);
 }
 
+/**
+ * Raise @p touched to what a call that had @p room octets of the piece may have
+ * written: @p used of them and @p surplus more, or on an error, when what it
+ * reports is not to be relied on, all of them.
+ */
+static void touch(size_t * touched, gcomp_status_t s, size_t used,
+    size_t surplus, size_t room) {
+  size_t n = s == GCOMP_OK && room - used > surplus ? used + surplus : room;
+  if (n > *touched) {
+    *touched = n;
+  }
+}
+
 // A message has been compressed to its end.
 static GHTTP_Result finish_message(GHTTP_WsDeflate * d, GHTTP_Result r) {
   if (r == GHTTP_OK && d->enc_reset) {
@@ -412,8 +431,13 @@ static GHTTP_Result finish_message(GHTTP_WsDeflate * d, GHTTP_Result r) {
   return r;
 }
 
-GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
-    size_t n, bool fin, GHTTP_Buffer * out) {
+/**
+ * ghttp_ws_deflate_compress(), writing through @p piece, PIECE octets, of
+ * which @p touched is raised to how many were written: the caller overwrites
+ * those, however this returns.
+ */
+static GHTTP_Result compress_through(GHTTP_WsDeflate * d, const void * in,
+    size_t n, bool fin, GHTTP_Buffer * out, uint8_t * piece, size_t * touched) {
   if (!d->enc) {
     GHTTP_Result r = make_encoder(d);
     if (r != GHTTP_OK) {
@@ -421,12 +445,12 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
     }
   }
   size_t start = ghttp_buffer_size(out);
-  uint8_t piece[PIECE];
   gcomp_buffer_t src = {in, n, 0};
   while (src.used < src.size) {
-    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_buffer_t dst = {piece, PIECE, 0};
     size_t before = src.used;
     gcomp_status_t s = gcomp_encoder_update(d->enc, &src, &dst);
+    touch(touched, s, dst.used, 0, PIECE);
     if (s != GCOMP_OK) {
       return from_gcomp(s);
     }
@@ -443,8 +467,9 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
   // piece, so a fragment would not carry its own data to the peer, and a later
   // frame could be far larger than the bound the caller judged its queue by.
   for (;;) {
-    gcomp_buffer_t dst = {piece, sizeof(piece), 0};
+    gcomp_buffer_t dst = {piece, PIECE, 0};
     gcomp_status_t s = gcomp_encoder_flush(d->enc, &dst, GCOMP_FLUSH_SYNC);
+    touch(touched, s, dst.used, 0, PIECE);
     if (s != GCOMP_OK && s != GCOMP_ERR_LIMIT) {
       return from_gcomp(s);
     }
@@ -482,6 +507,15 @@ GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
   return finish_message(d, GHTTP_OK);
 }
 
+GHTTP_Result ghttp_ws_deflate_compress(GHTTP_WsDeflate * d, const void * in,
+    size_t n, bool fin, GHTTP_Buffer * out) {
+  uint8_t piece[PIECE];
+  size_t touched = 0;
+  GHTTP_Result r = compress_through(d, in, n, fin, out, piece, &touched);
+  (void)gsec_wipe(piece, touched);
+  return r;
+}
+
 void ghttp_ws_inflate_begin(GHTTP_WsDeflate * d) {
   d->in_total = 0;
   d->out_total = 0;
@@ -517,8 +551,14 @@ static bool ratio_binds(const GHTTP_WsDeflate * d) {
   return by_ratio < cap;
 }
 
-static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
-    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more) {
+/**
+ * inflate_piece(), writing through @p piece, PIECE octets, of which @p touched
+ * is raised to how many may have been written: the caller overwrites those,
+ * however this returns.
+ */
+static GHTTP_Result inflate_through(GHTTP_WsDeflate * d, const uint8_t * in,
+    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more,
+    uint8_t * piece, size_t * touched) {
   *used = 0;
   *more = false;
   if (!d->dec) {
@@ -533,7 +573,6 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
   }
   d->resuming = false;
   gcomp_buffer_t src = {in, n, 0};
-  uint8_t piece[PIECE];
   for (;;) {
     uint64_t allow = output_allowance(d);
     if (d->out_total > allow) {
@@ -543,7 +582,7 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
     // One octet more than may be kept, so that exceeding the limit is seen
     // when it happens and costs nothing beyond that octet.
     uint64_t room = allow - d->out_total;
-    size_t want = room >= sizeof(piece) ? sizeof(piece) : (size_t)room + 1;
+    size_t want = room >= PIECE ? PIECE : (size_t)room + 1;
     if (stop) {
       // The caller wants to see what has been made once @p out holds @p stop
       // octets, and not to be handed more than that.
@@ -561,6 +600,7 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
     gcomp_buffer_t dst = {piece, want, 0};
     size_t before = src.used;
     gcomp_status_t s = gcomp_decoder_update(d->dec, &src, &dst);
+    touch(touched, s, dst.used, PIECE_SURPLUS, want);
     if (s != GCOMP_OK) {
       return from_gcomp(s);
     }
@@ -592,6 +632,16 @@ static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
     }
   }
   return GHTTP_OK;
+}
+
+static GHTTP_Result inflate_piece(GHTTP_WsDeflate * d, const uint8_t * in,
+    size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more) {
+  uint8_t piece[PIECE];
+  size_t touched = 0;
+  GHTTP_Result r =
+      inflate_through(d, in, n, out, stop, used, more, piece, &touched);
+  (void)gsec_wipe(piece, touched);
+  return r;
 }
 
 GHTTP_Result ghttp_ws_inflate_step(GHTTP_WsDeflate * d, const void * in,
