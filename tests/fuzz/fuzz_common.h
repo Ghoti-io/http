@@ -71,6 +71,42 @@ inline GHTTP_Limits unlimited() {
   return l;
 }
 
+/**
+ * What the options byte's two high bits say of the request that the first
+ * final response answers: nothing told, GET, HEAD or CONNECT.
+ */
+inline const char * asked(uint8_t options) {
+  static const char * const methods[] = {nullptr, "GET", "HEAD", "CONNECT"};
+  return methods[options >> 6];
+}
+
+/** Tell a new response parser so. */
+inline void tell(GHTTP_Parser * p, GHTTP_ParserKind kind, const char * method) {
+  if (method != nullptr && kind == GHTTP_PARSE_RESPONSE) {
+    REQUIRE(ghttp_parser_expect_response_to(p, method) == GHTTP_OK,
+        "a response parser was not told a method");
+  }
+}
+
+/**
+ * A response's head has been read: whether its framing is the one RFC 9112
+ * section 6.3 gives a response to @p method, which only a final response's end
+ * clears. @p method becomes NULL once this one has used it.
+ */
+inline void check_answer(const GHTTP_Parser * p, const char ** method) {
+  int status = ghttp_response_status(ghttp_parser_response(p));
+  if (*method == nullptr || (status >= 100 && status <= 199)) {
+    return;
+  }
+  bool tunnel = strcmp(*method, "CONNECT") == 0 && status >= 200 && status <= 299;
+  REQUIRE((strcmp(*method, "HEAD") != 0 && !tunnel)
+          || ghttp_parser_framing(p) == GHTTP_FRAMING_NONE,
+      "a response to HEAD or CONNECT was given a body");
+  REQUIRE((ghttp_parser_upgrade(p) == GHTTP_UPGRADE_CONNECT) == tunnel,
+      "a tunnel where none was asked for, or none where one was");
+  *method = nullptr;
+}
+
 struct Parsed {
   GHTTP_Result result = GHTTP_OK;
   /** Everything reported, in a form two runs can be compared as strings. */
@@ -94,7 +130,8 @@ inline void put_fields(std::string & t, const GHTTP_Headers * h) {
  */
 inline Parsed parse(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
     const std::vector<std::string> & pieces, bool finish,
-    const GHTTP_Allocator * allocator = nullptr) {
+    const GHTTP_Allocator * allocator = nullptr,
+    const char * method = nullptr) {
   Parsed out;
   GHTTP_Parser * p = nullptr;
   out.result = ghttp_parser_create(kind, &limits, allocator, &p);
@@ -102,6 +139,7 @@ inline Parsed parse(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
     REQUIRE(out.result == GHTTP_ERR_OOM, "create failed other than by OOM");
     return out;
   }
+  tell(p, kind, method);
   std::string & t = out.transcript;
   bool failed = false;
   for (const std::string & piece : pieces) {
@@ -144,6 +182,7 @@ inline Parsed parse(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
                 + ghttp_response_reason(q) + " "
                 + std::to_string(ghttp_response_version(q)) + "\n";
             put_fields(t, ghttp_response_headers_const(q));
+            check_answer(p, &method);
           }
           t += "F" + std::to_string(ghttp_parser_framing(p)) + "U"
               + std::to_string(ghttp_parser_upgrade(p)) + "\n";

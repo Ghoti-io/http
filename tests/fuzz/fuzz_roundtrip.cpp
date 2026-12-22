@@ -7,8 +7,13 @@
  * public setters, serialised by the writer (a body as Content-Length bytes,
  * chunks of pseudo-random size, or bytes to the end, as its framing says),
  * and parsed again. The second parse must return exactly the messages the
- * first one did. Byte 0 picks requests or responses and the limits of the
- * first parse; byte 1 seeds the chunking.
+ * first one did. Byte 0 picks requests or responses, the limits of the first
+ * parse and, in its two high bits, the request the first final response answers
+ * (as in fuzz_parse), which both parses are told; byte 1 seeds the chunking.
+ *
+ * One head the parser takes and the writer does not: a response without a body
+ * whose Content-Length is too large for 64 bits. There the harness requires the
+ * refusal, and compares nothing further.
  *
  * What this cannot see: a parser and writer that agree on a wrong answer
  * (the unit tests hold the literal bytes), and a refusal both share.
@@ -20,6 +25,8 @@
  */
 
 #include "fuzz_common.h"
+
+#include <strings.h>
 
 namespace {
 
@@ -50,10 +57,11 @@ std::vector<std::pair<std::string, std::string>> fields_of(const GHTTP_Headers *
 }
 
 Recorded record(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
-    const std::vector<std::string> & pieces) {
+    const std::vector<std::string> & pieces, const char * method) {
   Recorded rec;
   GHTTP_Parser * p = nullptr;
   REQUIRE(ghttp_parser_create(kind, &limits, nullptr, &p) == GHTTP_OK, "create");
+  fuzz::tell(p, kind, method);
   Message cur;
   bool open = false;
   bool failed = false;
@@ -86,6 +94,7 @@ Recorded record(GHTTP_ParserKind kind, const GHTTP_Limits & limits,
           cur.reason = ghttp_response_reason(q);
           cur.minor = ghttp_response_version(q);
           cur.fields = fields_of(ghttp_response_headers_const(q));
+          fuzz::check_answer(p, &method);
         }
       } else if (ev == GHTTP_EVENT_BODY) {
         const void * d;
@@ -124,7 +133,27 @@ void add_fields(GHTTP_Headers * h,
   }
 }
 
-void write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
+// Whether a Content-Length is too large for 64 bits. The members of a list the
+// parser accepted are equal, so the first decides.
+bool too_long_to_count(const Message & m) {
+  for (const auto & f : m.fields) {
+    if (strcasecmp(f.first.c_str(), "content-length") != 0) {
+      continue;
+    }
+    size_t from = f.second.find_first_not_of(" \t0");
+    if (from == std::string::npos) {
+      return false;
+    }
+    size_t to = f.second.find_first_not_of("0123456789", from);
+    std::string digits = f.second.substr(from, to == std::string::npos ? to : to - from);
+    const std::string most = "18446744073709551615";
+    return digits.size() > most.size() || (digits.size() == most.size() && digits > most);
+  }
+  return false;
+}
+
+// Returns false for the one head that the writer has to refuse.
+bool write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
     GHTTP_Buffer * out) {
   if (kind == GHTTP_PARSE_REQUEST) {
     GHTTP_Request * r = nullptr;
@@ -143,9 +172,16 @@ void write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
         "status");
     REQUIRE(ghttp_response_set_version(r, m.minor) == GHTTP_OK, "version");
     add_fields(ghttp_response_headers(r), m.fields);
-    REQUIRE(ghttp_write_response_head(out, r) == GHTTP_OK,
-        "the writer refused a response head the parser accepted");
+    size_t before = ghttp_buffer_size(out);
+    GHTTP_Result wrote = ghttp_write_response_head(out, r);
     ghttp_response_destroy(r);
+    if (m.framing == GHTTP_FRAMING_NONE && too_long_to_count(m)) {
+      REQUIRE(wrote == GHTTP_ERR_INVALID && ghttp_buffer_size(out) == before,
+          "the writer took a length too large to count");
+      return false;
+    }
+    REQUIRE(wrote == GHTTP_OK,
+        "the writer refused a response head the parser accepted");
   }
   switch (m.framing) {
     case GHTTP_FRAMING_NONE:
@@ -179,6 +215,7 @@ void write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
       break;
     }
   }
+  return true;
 }
 
 } // namespace
@@ -192,18 +229,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   uint32_t seed = data[1];
   std::string input(reinterpret_cast<const char *>(data + 2), size - 2);
 
-  Recorded first = record(kind, limits, {input});
+  const char * method = fuzz::asked(data[0]);
+
+  Recorded first = record(kind, limits, {input}, method);
 
   GHTTP_Buffer * out = nullptr;
   REQUIRE(ghttp_buffer_create(nullptr, &out) == GHTTP_OK, "buffer");
   for (const Message & m : first.messages) {
-    write_message(kind, m, seed, out);
+    if (!write_message(kind, m, seed, out)) {
+      ghttp_buffer_destroy(out);
+      return 0;
+    }
   }
   std::string written(static_cast<const char *>(ghttp_buffer_data(out)),
       ghttp_buffer_size(out));
   ghttp_buffer_destroy(out);
 
-  Recorded second = record(kind, fuzz::unlimited(), {written});
+  Recorded second = record(kind, fuzz::unlimited(), {written}, method);
   REQUIRE(second.result == GHTTP_OK, "rewritten messages did not parse cleanly");
   REQUIRE(second.messages.size() == first.messages.size(),
       "a different number of messages came back");

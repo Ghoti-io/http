@@ -1731,6 +1731,24 @@ plant authority-leading-zero-is-ipv4 src/http/authority.c testAuthority \
   '    if (digits == 0 || value > 255 || (digits > 1 && s[i - digits] == '"'"'0'"'"')) {' \
   '    if (digits == 0 || value > 255) {'
 
+# RFC 9112 section 6.3, seen by the harnesses: what the parser was told of the
+# request decides, and an interim response does not make it forget.
+replay_plant fuzz-head-response-given-a-body src/http/parser.c parse \
+  'a response to HEAD or CONNECT was given a body' \
+  '    bodyless = p->expect_head || (status >= 100 && status <= 199)' \
+  '    bodyless = (status >= 100 && status <= 199)'
+replay_plant fuzz-interim-response-forgets-the-method src/http/parser.c roundtrip \
+  'a response to HEAD or CONNECT was given a body' \
+  '          || ghttp_response_status(p->response) > 199)) {' \
+  '          || ghttp_response_status(p->response) > 99)) {'
+
+# A length the writer has to refuse, and the harness's one exception for it.
+plant writer-writes-a-length-too-large-to-count src/http/writer.c testWriter \
+  'Writer.AResponseLengthTooLargeToCountIsRefusedWhateverTheStatus' \
+  '  GHTTP_Result r = as_argument_error(ghttp_response_validate(response));' \
+  '  GHTTP_Result r = ghttp_response_validate(response);
+  r = r == GHTTP_ERR_LIMIT ? GHTTP_OK : as_argument_error(r);'
+
 replay_plant authority-host-length-past-the-text src/http/authority.c parse \
   'authority does not read back' \
   '  *out = a;

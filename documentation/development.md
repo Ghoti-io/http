@@ -48,5 +48,8 @@ byte boundary and expect one answer.
 - `check-defects-selftest` drives that script with a stand-in for `make` and
   requires it to turn red for a plant that passes, fails elsewhere, hangs or does
   not apply, for a lost worker or result, and for a control that fails under load.
-- Two harnesses fuzz: `fuzz_parse` (split independence, limits, allocation
-  failure) and `fuzz_roundtrip` (parse, write, parse).
+- Two harnesses fuzz the HTTP/1.1 parser: `fuzz_parse` (split independence,
+  limits, allocation failure) and `fuzz_roundtrip` (parse, write, parse). Both
+  also tell the parser which request a response answers, and hold the framing of
+  a response to HEAD or CONNECT to it. The other harnesses in `tests/fuzz` are
+  for HTTP/2, HPACK and WebSocket, each described at its top.

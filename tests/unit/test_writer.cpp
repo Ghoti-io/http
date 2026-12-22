@@ -72,6 +72,22 @@ TEST(Writer, ResponseHeadBytes) {
       << "the separator after the code stays even with no reason";
 }
 
+// The parser accepts such a length where it frames nothing (RFC 9112 section
+// 6.3); nobody who reads it can count it, so it is not written.
+TEST(Writer, AResponseLengthTooLargeToCountIsRefusedWhateverTheStatus) {
+  for (int status : {200, 204, 304}) {
+    Resp s;
+    ASSERT_EQ(ghttp_response_set_status(s.r, status, nullptr), GHTTP_OK);
+    s.add("Content-Length", "18446744073709551616");
+    Buf b;
+    EXPECT_EQ(ghttp_write_response_head(b.b, s.r), GHTTP_ERR_INVALID) << status;
+    EXPECT_EQ(b.str(), "") << status;
+    ghttp_headers_clear(ghttp_response_headers(s.r));
+    s.add("Content-Length", "18446744073709551615");
+    EXPECT_EQ(ghttp_write_response_head(b.b, s.r), GHTTP_OK) << status;
+  }
+}
+
 TEST(Writer, ChunkAndLastChunkBytes) {
   Buf b;
   ASSERT_EQ(ghttp_write_chunk(b.b, "hello", 5), GHTTP_OK);

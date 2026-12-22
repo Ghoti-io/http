@@ -5,12 +5,15 @@
  *
  * Byte 0 is the options byte: bit 0 chooses requests or responses, bits 1-3
  * a limit profile, bit 4 whether to signal the end of the stream, bit 5
- * whether to run the allocation-failure pass. Byte 1 seeds the split. The rest
- * is the message stream.
+ * whether to run the allocation-failure pass, bits 6-7 the request the first
+ * final response answers (nothing told, GET, HEAD, CONNECT). Byte 1 seeds the
+ * split. The rest is the message stream.
  *
  * The invariants: the input parsed whole, byte by byte and in pseudo-random
  * pieces gives one transcript and one result; no result but the documented
- * ones; a refused allocation is OOM or changes nothing, and nothing leaks.
+ * ones; a refused allocation is OOM or changes nothing, and nothing leaks; a
+ * response to HEAD and a 2xx to CONNECT have no body, whatever their fields say,
+ * and only the latter opens a tunnel.
  *
  * Build with: make fuzz-parse
  * Run:        make fuzz-run-parse FUZZ_TIME=300
@@ -63,16 +66,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   GHTTP_Limits limits = fuzz::limits_for(static_cast<uint8_t>(options >> 1));
   bool finish = (options & 0x10) != 0;
 
-  fuzz::Parsed whole = fuzz::parse(kind, limits, {input}, finish);
+  const char * method = fuzz::asked(options);
+
+  fuzz::Parsed whole = fuzz::parse(kind, limits, {input}, finish, nullptr, method);
   fuzz::Parsed bytes = [&] {
     std::vector<std::string> v;
     for (char c : input) {
       v.emplace_back(1, c);
     }
-    return fuzz::parse(kind, limits, v, finish);
+    return fuzz::parse(kind, limits, v, finish, nullptr, method);
   }();
   fuzz::Parsed random = fuzz::parse(
-      kind, limits, fuzz::random_pieces(input, split_seed), finish);
+      kind, limits, fuzz::random_pieces(input, split_seed), finish, nullptr, method);
   REQUIRE(whole.result == bytes.result, "result depends on byte-wise split");
   REQUIRE(whole.transcript == bytes.transcript,
       "transcript depends on byte-wise split");
@@ -84,12 +89,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
     // Refuse allocation number n and every one after it. The sweep is bounded
     // so that a long input does not make one run slow.
     ghttptest::FailingAllocator count(static_cast<size_t>(-1));
-    fuzz::parse(kind, limits, {input}, finish, count.get());
+    fuzz::parse(kind, limits, {input}, finish, count.get(), method);
     size_t total = count.requests();
     size_t step = total > 64 ? total / 64 : 1;
     for (size_t k = 0; k <= total; k += step) {
       ghttptest::FailingAllocator fa(k, 0);
-      fuzz::Parsed got = fuzz::parse(kind, limits, {input}, finish, fa.get());
+      fuzz::Parsed got = fuzz::parse(kind, limits, {input}, finish, fa.get(), method);
       REQUIRE(fa.live() == 0, "leak after an allocation failure");
       if (!fa.failed()) {
         REQUIRE(got.result == whole.result && got.transcript == whole.transcript,

@@ -64,6 +64,10 @@ GHTTP_API GHTTP_Result ghttp_write_request_head(
 /**
  * @brief Append a response head, ending with the empty line.
  *
+ * A Content-Length too large for 64 bits is refused whatever the status. The
+ * parser accepts one on a response that has no body, where it frames nothing,
+ * so such a head is written again only without that field.
+ *
  * @return GHTTP_OK, GHTTP_ERR_INVALID, GHTTP_ERR_OOM. The buffer is
  *   unchanged on failure.
  */

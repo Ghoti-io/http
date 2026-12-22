@@ -1,0 +1,7 @@
+ßHTTP/1.1 407 Proxy Authentication Required
+Content-Length: 2
+
+noHTTP/1.1 200 OK
+Content-Length: 5
+
+later
