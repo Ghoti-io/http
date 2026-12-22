@@ -244,7 +244,9 @@ typedef struct GHTTP_H2Limits {
    * overflows the memory leaves frames for the forgotten streams to be
    * judged by the rule for "closed so long ago it is not remembered", which
    * discards them (a stream id at or below the highest forgotten one) rather
-   * than failing the connection.
+   * than failing the connection. Four octets each are allocated with the
+   * connection, and up to 22 more for each as streams are opened;
+   * remembering more does not make a frame slower.
    */
   uint32_t max_closed_streams;
 

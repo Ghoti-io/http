@@ -796,12 +796,57 @@ plant hpack-list-limit-exclusive src/http/hpack.c testHpack \
   'cost >= d->limits.max_header_list_bytes
           || list_bytes'
 
-plant h2-stream-table-unordered src/http/h2conn.c testH2conn \
-  'H2Streams.AStreamIsFoundAfterOthersHaveClosedAroundIt' \
-  '    c->nstreams--;
-    memmove(&c->streams[i], &c->streams[i + 1],
-        (c->nstreams - i) * sizeof c->streams[0]);' \
-  '    c->streams[i] = c->streams[--c->nstreams];'
+# The record of the streams (section 5.1). A stream that ends and stays counted
+# takes a place under the limit for as long as the connection lives.
+plant h2-reset-stream-still-counted src/http/h2conn.c testH2streams \
+  'H2StreamCount.EveryWayAStreamEndsMakesRoomForExactlyOneMore_Section5_1_2' \
+  '  c->nstreams--;
+  if (place != c->nstreams) {' \
+  '  c->nstreams -= how == HOW_RECV_RST ? 0u : 1u;
+  if (place != c->nstreams && how != HOW_RECV_RST) {'
+
+plant h2-moved-stream-not-found-again src/http/h2conn.c testH2streams \
+  'H2StreamCount.ServersDrivenAtRandomAgreeWithAModelAndWithTheWalk' \
+  '    known_find(c, c->streams[place].id)->ref = place;' \
+  '    (void)known_find(c, c->streams[place].id);'
+
+plant h2-swept-identifiers-still-counted src/http/h2conn.c testH2streams \
+  'H2StreamCount.ServersDrivenAtRandomAgreeWithAModelAndWithTheWalk' \
+  '    c->n_forgotten = 0;
+    return GHTTP_OK;' \
+  '    return GHTTP_OK;'
+
+plant h2-goaway-leaves-a-stream-open src/http/h2conn.c testH2streams \
+  'H2StreamCount.ClientsDrivenAtRandomAgreeWithAModelAndWithTheWalk' \
+  '    for (size_t i = known_index(c, f->last_stream_id + 1u); i < end; i++) {' \
+  '    for (size_t i = known_index(c, f->last_stream_id + 1u); i + 1 < end; i++) {'
+
+plant h2-largest-window-kept-from-an-earlier-frame src/http/h2conn.c testH2streams \
+  'H2StreamWindows.ARaisedInitialWindowIsHeldToTheLargestWindowThereIsNow_Section6_9_2' \
+  '  c->send_top_known = false;' \
+  '  (void)0;'
+
+# What a frame costs: a walk over the open streams, and one over the closed.
+plant h2-open-walks-the-streams src/http/h2conn.c testH2streams \
+  'H2StreamCost.AFrameCostsNoMoreForTheOtherStreamsThereAre @ h2 stream opened' \
+  '    if (c->nstreams >= c->limits.max_concurrent_streams' \
+  '    volatile uint32_t walked = 0;
+    for (size_t i = 0; i < c->nstreams; i++) {
+      walked += c->streams[i].id & 1u;
+    }
+    if (walked >= c->limits.max_concurrent_streams'
+
+plant h2-late-frame-walks-the-closed-streams src/http/h2conn.c testH2streams \
+  'H2StreamCost.AFrameCostsNoMoreForTheOtherStreamsThereAre @ h2 frame on a closed stream' \
+  '  const Known * k = known_find(c, id);
+  if (!k ||' \
+  '  volatile uint32_t walked = 0;
+  for (size_t i = 0; i < c->closed_count; i++) {
+    walked += c->closed[i] & 1u;
+  }
+  (void)walked;
+  const Known * k = known_find(c, id);
+  if (!k ||'
 
 plant hpack-table-size-not-enforced src/http/hpack.c testHpack \
   'HpackDecoder.AnUpdateAboveTheAdvertisedMaximumIsACompressionError' \
@@ -1687,11 +1732,16 @@ plant h2-goaway-debug-over-the-peers-frame-size src/http/h2conn.c testH2conn \
 # receive-accounting invariant over the held-credit seeds.
 replay_plant h2-closed-stream-keeps-its-held-connection-credit src/http/h2conn.c h2conn \
   'connection receive credit lost or given twice' \
-  '    if (held > 0) {
-      // Data the application will never consume must not leak window.
-      r = credit_connection(c, held);
-    }' \
-  '    (void)held;'
+  '  return held > 0 ? credit_connection(c, held) : GHTTP_OK;' \
+  '  (void)held;
+  return GHTTP_OK;'
+
+replay_plant h2-reset-stream-still-counted-in-the-table src/http/h2conn.c h2conn \
+  'the stream table disagrees with itself' \
+  '  c->nstreams--;
+  if (place != c->nstreams) {' \
+  '  c->nstreams -= how == HOW_RECV_RST ? 0u : 1u;
+  if (place != c->nstreams && how != HOW_RECV_RST) {'
 
 # The authority grammar and the Host rule built on it (RFC 3986 section 3.2,
 # RFC 9112 section 3.2).

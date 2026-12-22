@@ -166,6 +166,7 @@
 #define ghttp_h2_conn_stream_is_active GHOTIIO_HTTP(ghttp_h2_conn_stream_is_active)
 #define ghttp_h2_conn_stream_mode GHOTIIO_HTTP(ghttp_h2_conn_stream_mode)
 #define ghttp_h2_conn_stream_windows GHOTIIO_HTTP(ghttp_h2_conn_stream_windows)
+#define ghttp_h2_conn_streams_consistent GHOTIIO_HTTP(ghttp_h2_conn_streams_consistent)
 #define ghttp_h2_conn_tick GHOTIIO_HTTP(ghttp_h2_conn_tick)
 #define ghttp_h2_conn_trailers GHOTIIO_HTTP(ghttp_h2_conn_trailers)
 #define ghttp_h2_error_string GHOTIIO_HTTP(ghttp_h2_error_string)

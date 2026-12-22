@@ -123,6 +123,20 @@ typedef struct GHTTP_H2RecvAccounting {
 bool ghttp_h2_conn_recv_accounting(const GHTTP_H2Conn * conn,
     uint32_t stream_id, GHTTP_H2RecvAccounting * out);
 
+/**
+ * Read the whole record of the streams and check that its parts agree, for the
+ * tests and the fuzzer's invariant: the walk that no frame may cost, made here
+ * as the oracle for the numbers kept in its place.
+ *
+ * @param[out] open The open streams, counted one at a time. On true it is what
+ *   ghttp_h2_conn_stream_count() says, and what the stream limits compare.
+ * @return false if an open stream's record is not where it is looked for, if
+ *   an even identifier (a push, which nothing here opens) is open, or if a
+ *   count kept is not the number of what it counts.
+ */
+bool ghttp_h2_conn_streams_consistent(
+    const GHTTP_H2Conn * conn, size_t * open);
+
 #ifdef __cplusplus
 }
 #endif

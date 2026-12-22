@@ -138,6 +138,14 @@ inline void check_recv_accounting(GHTTP_H2Conn * c, const std::map<uint32_t, H2H
   REQUIRE(manual || a.held == 0, "credit held without manual flow control");
 }
 
+/** The streams counted one at a time are the number kept, and within the limits. */
+inline void check_streams(const GHTTP_H2Conn * c, const GHTTP_H2Limits & limits) {
+  size_t open = 0;
+  REQUIRE(ghttp_h2_conn_streams_consistent(c, &open), "the stream table disagrees with itself");
+  REQUIRE(open == ghttp_h2_conn_stream_count(c), "the stream count is not the number open");
+  REQUIRE(open <= limits.max_streams, "more streams open than max_streams");
+}
+
 inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
     const std::vector<std::string> & pieces, const GHTTP_Allocator * alloc,
     bool send_first) {
@@ -319,6 +327,7 @@ inline H2Run h2_run(GHTTP_H2Role role, const GHTTP_H2Limits & limits,
         give(ev.stream_id, true, true);  // policy 3: the stream has ended
       }
       drain();
+      check_streams(c, limits);
       check_recv_accounting(c, held, limits.manual_flow_control != 0);
       REQUIRE(ghttp_h2_conn_connection_send_window(c) <= static_cast<int64_t>(GHTTP_H2_MAX_WINDOW),
           "send window above 2^31-1");

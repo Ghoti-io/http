@@ -42,10 +42,20 @@
 
 typedef enum { HOW_SENT_RST, HOW_RECV_RST, HOW_ENDED } ClosedHow;
 
-typedef struct Closed {
+/**
+ * What is known of one stream identifier that has been used. `ref` is, while
+ * the stream is open, the place of its record in the stream table; after it,
+ * KNOWN_CLOSED plus how it ended; and KNOWN_FORGOTTEN once max_closed_streams
+ * others have closed since. A place is always below KNOWN_CLOSED, because
+ * there are only 2^30 identifiers of each parity.
+ */
+typedef struct Known {
   uint32_t id;
-  uint8_t how;
-} Closed;
+  uint32_t ref;
+} Known;
+
+#define KNOWN_CLOSED 0x80000000u
+#define KNOWN_FORGOTTEN UINT32_MAX
 
 typedef struct Stream {
   uint32_t id;
@@ -60,7 +70,10 @@ typedef struct Stream {
   bool has_length;
   uint64_t length;
   uint64_t received;
-  int64_t send_window;
+  // The send window less the peer's SETTINGS_INITIAL_WINDOW_SIZE, so that a
+  // change of that setting moves every stream's window (section 6.9.2) without
+  // a visit to each: stream_send_window().
+  int64_t send_offset;
   int64_t recv_window;
   uint64_t recv_unreturned;  // received and consumed, credit not yet sent
   // Manual flow control: octets received whose connection credit, and whose
@@ -121,10 +134,14 @@ struct GHTTP_H2Conn {
   GHTTP_H2MsgInfo info;
 
   // Streams.
-  Stream * streams;
+  Stream * streams;           // the open ones, in no order
   size_t nstreams;
   size_t cap_streams;
-  Closed * closed;
+  Known * known;              // open, closed and forgotten, in the order of their ids
+  size_t n_known;
+  size_t cap_known;
+  size_t n_forgotten;         // entries of known that are KNOWN_FORGOTTEN
+  uint32_t * closed;          // a ring of the ids remembered as closed, oldest first
   size_t closed_head;
   size_t closed_count;
   uint32_t highest_peer_id;   // the highest stream id the peer has used (idle below it no more)
@@ -132,6 +149,7 @@ struct GHTTP_H2Conn {
   uint32_t closed_evicted_max;  // the highest stream id the closed ring has forgotten
   uint32_t next_local_id;     // a client's next stream
   uint32_t * unprocessed;     // a client's streams the peer's GOAWAY left unanswered
+  size_t unprocessed_head;    // the next to report; they are in ascending order
   size_t n_unprocessed;
   size_t cap_unprocessed;
 
@@ -140,6 +158,8 @@ struct GHTTP_H2Conn {
   GHTTP_H2Settings local;
   bool local_acked;
   uint32_t recv_initial;   // the initial receive window streams are given now
+  bool send_top_known;     // send_top holds, until this SETTINGS frame ends
+  int64_t send_top;        // the largest send_offset of any stream
 
   // Windows (signed: a SETTINGS change can make a send window negative).
   int64_t send_window;
@@ -306,16 +326,30 @@ static bool peer_initiated(const GHTTP_H2Conn * c, uint32_t id) {
 }
 
 /*
- * The table is in the order of the stream identifiers, which only rise: a
- * server opens none and a client's are its own. So a stream is found by
- * halving, and finding one costs nothing that grows with every other one.
+ * How the streams are kept. A peer chooses which streams it opens, resets and
+ * writes to, in what order, and an application may allow a great many at once,
+ * so no frame may cost a walk over them.
+ *
+ * `known` has an entry for each identifier used. Identifiers only rise, so an
+ * entry is added at the end and one is found by halving; an entry is never
+ * taken out of the middle, only marked, and the marked ones are swept out
+ * together when they are a quarter of the array (known_reserve()). The records
+ * of the open streams are packed in `streams`; the last fills the place of one
+ * that closes.
+ *
+ * So `nstreams` is the number of open streams, exactly, and there is no second
+ * count to keep in step with it. It is also the number the limit of either
+ * side is about: a server opens no stream and a client accepts none (push is
+ * refused), so every stream in the table was opened by the same side.
  */
-static size_t stream_index(const GHTTP_H2Conn * c, uint32_t id) {
+
+/** Where @p id is in `known`, or where it would be. */
+static size_t known_index(const GHTTP_H2Conn * c, uint32_t id) {
   size_t lo = 0;
-  size_t hi = c->nstreams;
+  size_t hi = c->n_known;
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
-    if (c->streams[mid].id < id) {
+    if (c->known[mid].id < id) {
       lo = mid + 1;
     } else {
       hi = mid;
@@ -324,50 +358,86 @@ static size_t stream_index(const GHTTP_H2Conn * c, uint32_t id) {
   return lo;
 }
 
+static Known * known_find(const GHTTP_H2Conn * c, uint32_t id) {
+  size_t i = known_index(c, id);
+  return i < c->n_known && c->known[i].id == id ? &c->known[i] : NULL;
+}
+
 static Stream * stream_find(GHTTP_H2Conn * c, uint32_t id) {
-  size_t i = stream_index(c, id);
-  return i < c->nstreams && c->streams[i].id == id ? &c->streams[i] : NULL;
+  Known * k = known_find(c, id);
+  return k && k->ref < KNOWN_CLOSED ? &c->streams[k->ref] : NULL;
 }
 
 static const Stream * stream_find_const(const GHTTP_H2Conn * c, uint32_t id) {
   return stream_find((GHTTP_H2Conn *)c, id);
 }
 
-static Closed * closed_find(GHTTP_H2Conn * c, uint32_t id) {
-  for (size_t i = 0; i < c->closed_count; i++) {
-    Closed * e = &c->closed[(c->closed_head + i) % c->limits.max_closed_streams];
-    if (e->id == id) {
-      return e;
-    }
+/** Whether how @p id closed is remembered; @p how is then what happened. */
+static bool closed_find(const GHTTP_H2Conn * c, uint32_t id, ClosedHow * how) {
+  const Known * k = known_find(c, id);
+  if (!k || k->ref < KNOWN_CLOSED || k->ref == KNOWN_FORGOTTEN) {
+    return false;
   }
-  return NULL;
+  *how = (ClosedHow)(k->ref - KNOWN_CLOSED);
+  return true;
 }
 
-static void closed_add(GHTTP_H2Conn * c, uint32_t id, ClosedHow how) {
+/** Room for one more identifier; known_add() cannot then fail. */
+static GHTTP_Result known_reserve(GHTTP_H2Conn * c) {
+  if (c->n_known < c->cap_known) {
+    return GHTTP_OK;
+  }
+  if (c->n_forgotten > c->cap_known / 4) {
+    // Each sweep makes room for as many identifiers as a quarter of what it
+    // reads, so its cost is a constant for each stream opened.
+    size_t kept = 0;
+    for (size_t i = 0; i < c->n_known; i++) {
+      if (c->known[i].ref != KNOWN_FORGOTTEN) {
+        c->known[kept++] = c->known[i];
+      }
+    }
+    c->n_known = kept;
+    c->n_forgotten = 0;
+    return GHTTP_OK;
+  }
+  void * p = c->known;
+  GHTTP_Result r = ghttp_reserve(
+      c->allocator, &p, &c->cap_known, c->n_known + 1, sizeof(Known), 8);
+  c->known = p;
+  return r;
+}
+
+/** Add @p id, higher than every one before it. */
+static Known * known_add(GHTTP_H2Conn * c, uint32_t id, uint32_t ref) {
+  Known * k = &c->known[c->n_known++];
+  k->id = id;
+  k->ref = ref;
+  return k;
+}
+
+static void known_forget(GHTTP_H2Conn * c, Known * k) {
+  k->ref = KNOWN_FORGOTTEN;
+  c->n_forgotten++;
+  if (k->id > c->closed_evicted_max) {
+    c->closed_evicted_max = k->id;
+  }
+}
+
+/** Remember how the stream of @p k, no longer in the table, ended. */
+static void closed_add(GHTTP_H2Conn * c, Known * k, ClosedHow how) {
   size_t cap = c->limits.max_closed_streams;
   if (cap == 0) {
-    if (id > c->closed_evicted_max) {
-      c->closed_evicted_max = id;
-    }
-    return;
-  }
-  Closed * e = closed_find(c, id);
-  if (e) {
-    e->how = (uint8_t)how;
+    known_forget(c, k);
     return;
   }
   if (c->closed_count == cap) {
-    uint32_t forgotten = c->closed[c->closed_head].id;
-    if (forgotten > c->closed_evicted_max) {
-      c->closed_evicted_max = forgotten;
-    }
-    c->closed_head = (c->closed_head + 1) % cap;  // forget the oldest
+    known_forget(c, known_find(c, c->closed[c->closed_head]));  // the oldest
+    c->closed_head = (c->closed_head + 1) % cap;
     c->closed_count--;
   }
-  e = &c->closed[(c->closed_head + c->closed_count) % cap];
-  e->id = id;
-  e->how = (uint8_t)how;
+  c->closed[(c->closed_head + c->closed_count) % cap] = k->id;
   c->closed_count++;
+  k->ref = KNOWN_CLOSED + (uint32_t)how;
 }
 
 /** A closed stream the ring has forgotten (or never could keep): it was open once. */
@@ -393,7 +463,8 @@ static StreamClass classify(GHTTP_H2Conn * c, uint32_t id, Stream ** out) {
   return SS_IDLE;  // a server opens none
 }
 
-/** Room for one more stream record; the add cannot then fail. */
+/** Room for one more stream record; stream_add() cannot then fail, if
+ *  known_reserve() has succeeded too. */
 static GHTTP_Result streams_reserve(GHTTP_H2Conn * c) {
   if (c->nstreams < c->cap_streams) {
     return GHTTP_OK;
@@ -406,13 +477,17 @@ static GHTTP_Result streams_reserve(GHTTP_H2Conn * c) {
 }
 
 static Stream * stream_add(GHTTP_H2Conn * c, uint32_t id) {
+  known_add(c, id, (uint32_t)c->nstreams);
   Stream * s = &c->streams[c->nstreams++];
   memset(s, 0, sizeof(*s));
   s->id = id;
   s->mode = GHTTP_H2_STREAM_MESSAGE;
-  s->send_window = c->peer.initial_window_size;
   s->recv_window = c->recv_initial;
   return s;
+}
+
+static int64_t stream_send_window(const GHTTP_H2Conn * c, const Stream * s) {
+  return s->send_offset + (int64_t)c->peer.initial_window_size;
 }
 
 // Connection-level credit: window the peer may use again.
@@ -462,22 +537,27 @@ static GHTTP_Result credit_stream(GHTTP_H2Conn * c, Stream * s, uint64_t n) {
   return GHTTP_OK;
 }
 
-/** Drop a stream from the table and remember how it ended. */
+/**
+ * Drop a stream from the table and remember how it ended. A stream refused
+ * before it was in the table has only the second half of that, and its caller
+ * has called known_reserve().
+ */
 static GHTTP_Result stream_remove(GHTTP_H2Conn * c, uint32_t id, ClosedHow how) {
-  GHTTP_Result r = GHTTP_OK;
-  size_t i = stream_index(c, id);
-  if (i < c->nstreams && c->streams[i].id == id) {
-    uint64_t held = c->streams[i].recv_conn_held;
-    c->nstreams--;
-    memmove(&c->streams[i], &c->streams[i + 1],
-        (c->nstreams - i) * sizeof c->streams[0]);
-    if (held > 0) {
-      // Data the application will never consume must not leak window.
-      r = credit_connection(c, held);
-    }
+  Known * k = known_find(c, id);
+  if (!k) {
+    closed_add(c, known_add(c, id, KNOWN_FORGOTTEN), how);
+    return GHTTP_OK;
   }
-  closed_add(c, id, how);
-  return r;
+  uint32_t place = k->ref;
+  uint64_t held = c->streams[place].recv_conn_held;
+  c->nstreams--;
+  if (place != c->nstreams) {
+    c->streams[place] = c->streams[c->nstreams];
+    known_find(c, c->streams[place].id)->ref = place;
+  }
+  closed_add(c, k, how);
+  // Data the application will never consume must not leak window.
+  return held > 0 ? credit_connection(c, held) : GHTTP_OK;
 }
 
 static GHTTP_Result close_if_done(GHTTP_H2Conn * c, Stream * s) {
@@ -602,6 +682,7 @@ void ghttp_h2_conn_destroy(GHTTP_H2Conn * c) {
   ghttp_request_destroy(c->req);
   ghttp_response_destroy(c->resp);
   gcu_allocator_free(a, c->streams);
+  gcu_allocator_free(a, c->known);
   gcu_allocator_free(a, c->unprocessed);
   gcu_allocator_free(a, c->closed);
   gcu_allocator_free(a, c);
@@ -643,7 +724,7 @@ GHTTP_Result ghttp_h2_conn_create(const GHTTP_Allocator * allocator,
 
   if (l->max_closed_streams > 0) {
     c->closed = gcu_allocator_calloc(
-        allocator, l->max_closed_streams, sizeof(Closed));
+        allocator, l->max_closed_streams, sizeof(uint32_t));
     if (!c->closed) {
       r = GHTTP_ERR_OOM;
     }
@@ -762,15 +843,16 @@ static GHTTP_Result on_data(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
     case SS_IDLE:
       return proto(c, "DATA on an idle stream");
     case SS_CLOSED: {
-      Closed * e = closed_find(c, id);
-      if (e && e->how == HOW_SENT_RST) {
+      ClosedHow how;
+      bool remembered = closed_find(c, id, &how);
+      if (remembered && how == HOW_SENT_RST) {
         // Sent before the peer saw our RST_STREAM: minimal processing.
         return credit_connection(c, len);
       }
-      if (!e && closed_forgotten(c, id)) {
+      if (!remembered && closed_forgotten(c, id)) {
         return credit_connection(c, len);  // closed so long ago it is not remembered
       }
-      if (!e) {
+      if (!remembered) {
         return proto(c, "DATA on a stream that is not known to have been open");
       }
       return conn_fail(c, GHTTP_H2_STREAM_CLOSED, "DATA on a closed stream",
@@ -871,16 +953,17 @@ static GHTTP_Result start_block(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
       kind = KIND_NEW;
       break;
     case SS_CLOSED: {
-      Closed * e = closed_find(c, id);
-      if (e && e->how == HOW_SENT_RST) {
+      ClosedHow how;
+      bool remembered = closed_find(c, id, &how);
+      if (remembered && how == HOW_SENT_RST) {
         kind = KIND_DISCARD;  // compression state still has to be updated
         break;
       }
-      if (!e && closed_forgotten(c, id)) {
+      if (!remembered && closed_forgotten(c, id)) {
         kind = KIND_DISCARD;  // closed so long ago it is not remembered
         break;
       }
-      if (!e) {
+      if (!remembered) {
         // Lower than a stream already opened and never seen open: section
         // 5.1.1, an unexpected stream identifier.
         return proto(c, "unexpected stream identifier");
@@ -941,14 +1024,6 @@ static GHTTP_Result on_continuation(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
   return f->end_headers ? complete_block(c) : GHTTP_OK;
 }
 
-static uint32_t count_peer_streams(const GHTTP_H2Conn * c) {
-  uint32_t n = 0;
-  for (size_t i = 0; i < c->nstreams; i++) {
-    n += peer_initiated(c, c->streams[i].id) ? 1u : 0u;
-  }
-  return n;
-}
-
 /** A stream error caused by a malformed message. */
 static GHTTP_Result malformed(GHTTP_H2Conn * c, uint32_t id) {
   return stream_error(c, id, GHTTP_H2_PROTOCOL_ERROR, HOW_SENT_RST);
@@ -1007,7 +1082,11 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
   }
 
   if (c->hb_kind == KIND_NEW) {
-    // A request opens a stream (a server).
+    // A request opens a stream (a server). Its id is remembered whether or not
+    // the stream is accepted.
+    if (known_reserve(c) != GHTTP_OK) {
+      return oom(c);
+    }
     if (c->goaway_sent && id > c->goaway_sent_last) {
       // Section 6.8: a stream above the last id of our GOAWAY may be
       // discarded; it is still answered with REFUSED_STREAM, so that the
@@ -1019,7 +1098,7 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
       return reset_and_report(
           c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST, over);
     }
-    if (count_peer_streams(c) >= c->limits.max_concurrent_streams
+    if (c->nstreams >= c->limits.max_concurrent_streams
         || c->nstreams >= c->limits.max_streams) {
       return stream_error(c, id, GHTTP_H2_REFUSED_STREAM, HOW_SENT_RST);
     }
@@ -1181,10 +1260,10 @@ static GHTTP_Result on_window_update(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) 
       case SS_ACTIVE:
         break;
     }
-    if ((int64_t)f->increment > (int64_t)GHTTP_H2_MAX_WINDOW - s->send_window) {
+    if ((int64_t)f->increment > (int64_t)GHTTP_H2_MAX_WINDOW - stream_send_window(c, s)) {
       return stream_error(c, id, GHTTP_H2_FLOW_CONTROL_ERROR, HOW_SENT_RST);
     }
-    s->send_window += f->increment;
+    s->send_offset += f->increment;
   }
   c->ev.type = GHTTP_H2_EVENT_WINDOW_UPDATE;
   c->ev.stream_id = id;
@@ -1203,6 +1282,25 @@ static void call_extension_setting(
     x.setting_value = value;
     c->ext_fn(c->ext_ctx, &x);
   }
+}
+
+/**
+ * The largest send_offset of the open streams. One SETTINGS frame can name
+ * SETTINGS_INITIAL_WINDOW_SIZE thousands of times, and nothing in it changes
+ * an offset, so the streams are read once for the frame.
+ */
+static int64_t send_offset_top(GHTTP_H2Conn * c) {
+  if (!c->send_top_known) {
+    int64_t top = INT64_MIN;
+    for (size_t i = 0; i < c->nstreams; i++) {
+      if (c->streams[i].send_offset > top) {
+        top = c->streams[i].send_offset;
+      }
+    }
+    c->send_top = top;
+    c->send_top_known = true;
+  }
+  return c->send_top;
 }
 
 static GHTTP_Result apply_peer_setting(
@@ -1236,17 +1334,12 @@ static GHTTP_Result apply_peer_setting(
         return conn_fail(c, GHTTP_H2_FLOW_CONTROL_ERROR,
             "SETTINGS_INITIAL_WINDOW_SIZE above 2^31-1", GHTTP_ERR_CORRUPT);
       }
-      int64_t delta = (int64_t)v - (int64_t)c->peer.initial_window_size;
-      for (size_t i = 0; i < c->nstreams; i++) {
-        int64_t w = c->streams[i].send_window + delta;
-        if (w > (int64_t)GHTTP_H2_MAX_WINDOW) {
-          return conn_fail(c, GHTTP_H2_FLOW_CONTROL_ERROR,
-              "SETTINGS_INITIAL_WINDOW_SIZE overflows a stream window",
-              GHTTP_ERR_CORRUPT);
-        }
-      }
-      for (size_t i = 0; i < c->nstreams; i++) {
-        c->streams[i].send_window += delta;
+      // Only a larger value can take a window past the maximum.
+      if (v > c->peer.initial_window_size && c->nstreams > 0
+          && send_offset_top(c) + (int64_t)v > (int64_t)GHTTP_H2_MAX_WINDOW) {
+        return conn_fail(c, GHTTP_H2_FLOW_CONTROL_ERROR,
+            "SETTINGS_INITIAL_WINDOW_SIZE overflows a stream window",
+            GHTTP_ERR_CORRUPT);
       }
       c->peer.initial_window_size = v;
       break;
@@ -1316,6 +1409,7 @@ static GHTTP_Result on_settings(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
     }
     return GHTTP_OK;  // an ACK with nothing to acknowledge is ignored
   }
+  c->send_top_known = false;
   for (size_t i = 0; i < f->settings_count; i++) {
     uint16_t id;
     uint32_t v;
@@ -1353,30 +1447,34 @@ static GHTTP_Result on_goaway(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
     return proto(c, "GOAWAY last stream id increased");  // section 6.8
   }
   count_code(c->counts.goaways_received, f->error_code);
+  // An earlier GOAWAY already closed every stream above its own last one, and
+  // no stream is opened after one.
+  size_t end = c->goaway_received
+      ? known_index(c, c->goaway_received_last + 1u) : c->n_known;
   c->goaway_received = true;
   c->goaway_received_last = f->last_stream_id;
   // Streams this endpoint opened beyond the last one processed will not be
   // answered (section 6.8): close them and report each one, in the calls that
   // follow, as GHTTP_H2_EVENT_STREAM_UNPROCESSED so the request can be retried.
   if (c->role == GHTTP_H2_CLIENT) {
-    for (size_t i = 0; i < c->nstreams;) {
-      if (c->streams[i].id > f->last_stream_id) {
-        uint32_t id = c->streams[i].id;
-        if (c->n_unprocessed == c->cap_unprocessed) {
-          void * q = c->unprocessed;
-          if (ghttp_reserve(c->allocator, &q, &c->cap_unprocessed,
-                  c->n_unprocessed + 1, sizeof(uint32_t), 8) != GHTTP_OK) {
-            return oom(c);
-          }
-          c->unprocessed = q;
+    // The list is empty here: no input is read until it has been reported.
+    for (size_t i = known_index(c, f->last_stream_id + 1u); i < end; i++) {
+      if (c->known[i].ref >= KNOWN_CLOSED) {
+        continue;
+      }
+      uint32_t id = c->known[i].id;
+      if (c->n_unprocessed == c->cap_unprocessed) {
+        void * q = c->unprocessed;
+        if (ghttp_reserve(c->allocator, &q, &c->cap_unprocessed,
+                c->n_unprocessed + 1, sizeof(uint32_t), 8) != GHTTP_OK) {
+          return oom(c);
         }
-        c->unprocessed[c->n_unprocessed++] = id;
-        GHTTP_Result r = stream_remove(c, id, HOW_RECV_RST);
-        if (r != GHTTP_OK) {
-          return r;
-        }
-      } else {
-        i++;
+        c->unprocessed = q;
+      }
+      c->unprocessed[c->n_unprocessed++] = id;
+      GHTTP_Result r = stream_remove(c, id, HOW_RECV_RST);
+      if (r != GHTTP_OK) {
+        return r;
       }
     }
   }
@@ -1586,16 +1684,14 @@ static GHTTP_Result feed_input(GHTTP_H2Conn * c, const void * data, size_t len,
   }
   if (c->n_unprocessed > 0) {
     // A client's streams the peer's GOAWAY left unanswered, one per call,
-    // before any more input is read.
-    size_t lowest = 0;  // in ascending order, so the caller can retry in order
-    for (size_t i = 1; i < c->n_unprocessed; i++) {
-      if (c->unprocessed[i] < c->unprocessed[lowest]) {
-        lowest = i;
-      }
-    }
+    // before any more input is read; in ascending order, so the caller can
+    // retry in order.
     event->type = GHTTP_H2_EVENT_STREAM_UNPROCESSED;
-    event->stream_id = c->unprocessed[lowest];
-    c->unprocessed[lowest] = c->unprocessed[--c->n_unprocessed];
+    event->stream_id = c->unprocessed[c->unprocessed_head++];
+    if (c->unprocessed_head == c->n_unprocessed) {
+      c->unprocessed_head = 0;
+      c->n_unprocessed = 0;
+    }
     event->error_code = GHTTP_H2_REFUSED_STREAM;
     return GHTTP_OK;
   }
@@ -1824,14 +1920,6 @@ void ghttp_h2_conn_local_settings(const GHTTP_H2Conn * c, GHTTP_H2Settings * out
   }
 }
 
-static uint32_t count_local_streams(const GHTTP_H2Conn * c) {
-  uint32_t n = 0;
-  for (size_t i = 0; i < c->nstreams; i++) {
-    n += peer_initiated(c, c->streams[i].id) ? 0u : 1u;
-  }
-  return n;
-}
-
 GHTTP_H2Role ghttp_h2_conn_role(const GHTTP_H2Conn * c) {
   return c ? c->role : GHTTP_H2_CLIENT;
 }
@@ -1849,7 +1937,7 @@ int ghttp_h2_conn_can_send_extended_connect(const GHTTP_H2Conn * c) {
 int ghttp_h2_conn_can_open_stream(const GHTTP_H2Conn * c) {
   return c && c->role == GHTTP_H2_CLIENT && c->failed == GHTTP_OK
       && !c->goaway_received && c->next_local_id <= GHTTP_H2_MAX_STREAM_ID
-      && count_local_streams(c) < c->peer.max_concurrent_streams
+      && c->nstreams < c->peer.max_concurrent_streams
       && c->nstreams < c->limits.max_streams
       && ghttp_buffer_size(c->out) <= c->limits.max_buffered_bytes;
 }
@@ -1877,7 +1965,7 @@ GHTTP_Result ghttp_h2_conn_stream_windows(const GHTTP_H2Conn * c, uint32_t id,
     return GHTTP_ERR_INVALID;
   }
   if (send_window) {
-    *send_window = s->send_window;
+    *send_window = stream_send_window(c, s);
   }
   if (recv_window) {
     *recv_window = s->recv_window;
@@ -1956,7 +2044,7 @@ GHTTP_Result ghttp_h2_conn_send_request(GHTTP_H2Conn * c,
   if (ghttp_request_protocol(request) && c->peer.enable_connect_protocol != 1) {
     return GHTTP_ERR_INVALID;  // RFC 8441 section 3: not before the server said so
   }
-  if (count_local_streams(c) >= c->peer.max_concurrent_streams
+  if (c->nstreams >= c->peer.max_concurrent_streams
       || c->nstreams >= c->limits.max_streams) {
     return GHTTP_ERR_LIMIT;
   }
@@ -1966,7 +2054,7 @@ GHTTP_Result ghttp_h2_conn_send_request(GHTTP_H2Conn * c,
   if (r != GHTTP_OK) {
     return r;
   }
-  if (streams_reserve(c) != GHTTP_OK) {
+  if (streams_reserve(c) != GHTTP_OK || known_reserve(c) != GHTTP_OK) {
     return GHTTP_ERR_OOM;
   }
   uint32_t id = c->next_local_id;
@@ -2051,7 +2139,10 @@ GHTTP_Result ghttp_h2_conn_send_trailers(
 }
 
 static size_t window_for(const GHTTP_H2Conn * c, const Stream * s) {
-  int64_t w = c->send_window < s->send_window ? c->send_window : s->send_window;
+  int64_t w = stream_send_window(c, s);
+  if (w > c->send_window) {
+    w = c->send_window;
+  }
   return w > 0 ? (size_t)w : 0;
 }
 
@@ -2102,7 +2193,7 @@ GHTTP_Result ghttp_h2_conn_send_data(GHTTP_H2Conn * c, uint32_t stream_id,
     }
   }
   c->send_window -= (int64_t)take;
-  s->send_window -= (int64_t)take;
+  s->send_offset -= (int64_t)take;
   *accepted = take;
   if (all && end_stream) {
     s->local_ended = true;
@@ -2326,18 +2417,46 @@ bool ghttp_h2_conn_recv_accounting(const GHTTP_H2Conn * c, uint32_t stream_id,
     out->configured = c->limits.connection_window;
     return true;
   }
-  for (size_t i = 0; i < c->nstreams; i++) {
-    const Stream * s = &c->streams[i];
-    if (s->id == stream_id) {
-      if (s->remote_ended) {
-        return false;  // its credit is no longer returned (credit_stream)
-      }
-      out->window = s->recv_window;
-      out->unreturned = s->recv_unreturned;
-      out->held = s->recv_stream_held;
-      out->configured = c->recv_initial;
-      return true;
+  const Stream * s = stream_find_const(c, stream_id);
+  if (!s || s->remote_ended) {
+    return false;  // an ended one's credit is no longer returned (credit_stream)
+  }
+  out->window = s->recv_window;
+  out->unreturned = s->recv_unreturned;
+  out->held = s->recv_stream_held;
+  out->configured = c->recv_initial;
+  return true;
+}
+
+bool ghttp_h2_conn_streams_consistent(const GHTTP_H2Conn * c, size_t * open) {
+  size_t opened = 0;
+  size_t remembered = 0;
+  size_t forgotten = 0;
+  *open = 0;
+  for (size_t i = 0; i < c->n_known; i++) {
+    const Known * k = &c->known[i];
+    if (i > 0 && c->known[i - 1].id >= k->id) {
+      return false;  // not in order: a stream would not be found
+    }
+    if (k->ref == KNOWN_FORGOTTEN) {
+      forgotten++;
+    } else if (k->ref >= KNOWN_CLOSED) {
+      remembered++;
+    } else if (k->ref >= c->nstreams || c->streams[k->ref].id != k->id
+        || (k->id & 1u) == 0) {
+      return false;
+    } else {
+      opened++;
     }
   }
-  return false;
+  *open = opened;
+  for (size_t i = 0; i < c->closed_count; i++) {
+    ClosedHow how;
+    if (!closed_find(c,
+            c->closed[(c->closed_head + i) % c->limits.max_closed_streams], &how)) {
+      return false;
+    }
+  }
+  return opened == c->nstreams && remembered == c->closed_count
+      && forgotten == c->n_forgotten;
 }
