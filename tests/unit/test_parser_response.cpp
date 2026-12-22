@@ -134,6 +134,26 @@ TEST(ResponseFraming, InformationalResponsesAreFollowedByTheFinalOne) {
       << "the HEAD still applies to the final response after interim ones";
 }
 
+// Whatever its number: a code taken for a final one would leave the real
+// answer to be read as the answer to the next request.
+TEST(ResponseFraming, EveryInformationalCodeButASwitchOfProtocolsIsFollowedByTheFinalOne_Rfc9110Section15_2) {
+  for (int code = 100; code < 200; code++) {
+    if (code == 101) continue;
+    Options o = responses();
+    o.methods = {"GET", "GET"};
+    Outcome out = run(crlf("HTTP/1.1 " + std::to_string(code) + " Interim\n\n")
+            + crlf("HTTP/1.1 200 OK\nContent-Length: 1\n\n") + "a"
+            + crlf("HTTP/1.1 404 No\nContent-Length: 1\n\n") + "b",
+        o);
+    ASSERT_EQ(out.result, GHTTP_OK) << code;
+    ASSERT_EQ(out.msgs.size(), 3u) << code;
+    EXPECT_EQ(out.msgs[0].status, code);
+    EXPECT_EQ(out.msgs[0].framing, GHTTP_FRAMING_NONE) << code;
+    EXPECT_EQ(out.msgs[1].body, "a") << code;
+    EXPECT_EQ(out.msgs[2].body, "b") << code;
+  }
+}
+
 TEST(ResponseFraming, TheMethodIsForgottenAfterAFinalResponse) {
   Options o = responses();
   o.methods = {"HEAD"}; // the second response gets the default, a GET

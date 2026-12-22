@@ -1118,6 +1118,12 @@ TEST(WsLimitsConn, AFragmentFloodIsStoppedAtTheLimitNotOneFragmentLater) {
   EXPECT_EQ(s.feed(fragment(0, "a", false)).result, GHTTP_OK);  // the fifth
   WsRun r = s.feed(fragment(0, "a", false));
   expect_failed(r, GHTTP_ERR_LIMIT, 1009, "sixth fragment");
+  // Nor do fragments of nothing go uncounted.
+  WsSide e(GHTTP_WS_SERVER, &l);
+  std::string nothing = fragment(2, "", false);
+  for (int i = 0; i < 4; i++) nothing += fragment(0, "", false);
+  EXPECT_EQ(e.feed(nothing).result, GHTTP_OK);
+  expect_failed(e.feed(fragment(0, "", false)), GHTTP_ERR_LIMIT, 1009, "sixth empty fragment");
   // Five fragments that end the message are fine.
   WsSide t(GHTTP_WS_SERVER, &l);
   std::string five = fragment(2, "a", false) + fragment(0, "a", false) + fragment(0, "a", false)

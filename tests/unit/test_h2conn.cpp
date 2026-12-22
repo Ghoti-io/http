@@ -432,6 +432,27 @@ TEST(H2HeaderBlock, ARefusedStreamsBlockStillUpdatesTheCompressionState_Section4
   EXPECT_TRUE(has_prefix(e[0], "HEADERS 5 end GET / [host: example.com] [x-k: big]")) << e[0];
 }
 
+// The refusal of one field may not end the reading of the block: what the rest
+// of it inserts is in the peer's table, and every later index counts on it.
+TEST(H2HeaderBlock, AFieldRefusedInTheMiddleOfABlockLeavesTheCompressionStateInStep_Section4_3) {
+  const HList bad[] = {
+      {{":method", "GET"}, {"Upper", "case"}, {"x-after", "one"}},
+      {{":method", "GET"}, {"x-nul", std::string("a\0b", 3)}, {"x-after", "one"}},
+      {{":method", "GET"}, {"transfer-encoding", "chunked"}, {"x-after", "one"}},
+      {{":method", "GET"}, {":unknown", "x"}, {"x-after", "one"}},
+      {{"x-early", "x"}, {":method", "GET"}, {"x-after", "one"}},
+  };
+  for (const HList & list : bad) {
+    OpenServer o;
+    EXPECT_EQ(o.request(1, list), (Events{"STREAM_ERROR 1 PROTOCOL_ERROR"}));
+    std::string b = o.blk(request_list("GET", "/", {{"x-after", "one"}}));
+    EXPECT_EQ(b.find("one"), std::string::npos) << "sent by its index, or this shows nothing";
+    auto e = o.feed(headers(3, b, END_HEADERS | END_STREAM));
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_TRUE(has_prefix(e[0], "HEADERS 3 end GET / [host: example.com] [x-after: one]")) << e[0];
+  }
+}
+
 TEST(H2HeaderBlock, FramesOnAStreamWeResetAreDiscardedButItsHeaderBlockIsStillDecoded_Section5_1) {
   OpenServer o;
   // A malformed request: we reset it. The client's next frames on it are
@@ -694,6 +715,24 @@ TEST(H2FlowReceive, TheWholeFrameCountsAgainstTheConnectionWindowEvenOnAnErrored
   EXPECT_EQ(o.feed(data(1, std::string(11, 'x'))), (Events{"STREAM_ERROR 1 FLOW_CONTROL_ERROR"}));
   EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), before - 11);
   EXPECT_EQ(o.s.result, GHTTP_OK);
+}
+
+// A stream window smaller than the default hides nothing from the connection's.
+TEST(H2FlowReceive, SmallStreamWindowsDoNotLetDataPastTheConnectionWindow_Section6_9_1) {
+  GHTTP_H2Limits l = limits();
+  l.initial_window_size = 16384;
+  l.manual_flow_control = 1;
+  OpenServer o(l);
+  for (uint32_t id : {1u, 3u, 5u, 7u, 9u}) {
+    o.request(id, request_list("POST", "/"), END_HEADERS);
+  }
+  for (uint32_t id : {1u, 3u, 5u}) {
+    EXPECT_EQ(o.feed(data(id, std::string(16384, 'x'))).size(), 1u);
+  }
+  EXPECT_EQ(o.feed(data(7, std::string(16383, 'x'))).size(), 1u);
+  EXPECT_EQ(ghttp_h2_conn_connection_recv_window(o.s.c), 0);
+  EXPECT_EQ(o.feed(data(9, "x")), (Events{"ERROR CORRUPT FLOW_CONTROL_ERROR"}))
+      << "stream 9 has its whole window; the connection has none";
 }
 
 TEST(H2FlowReceive, AutomaticFlowControlReturnsEveryOctetItDelivers) {

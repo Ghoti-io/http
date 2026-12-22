@@ -225,6 +225,7 @@ TEST(RequestParse, AnOptionsAsteriskAndAnAbsoluteTargetAreAccepted) {
 TEST(RequestSmuggling, ContentLengthWithTransferEncodingIsCorrupt) {
   for (const char * f : {"Content-Length: 5\nTransfer-Encoding: chunked",
            "Transfer-Encoding: chunked\nContent-Length: 5",
+           "Content-Length: 5\nTransfer-Encoding: ,chunked",
            "Content-Length: 0\nTransfer-Encoding: chunked"}) {
     EXPECT_EQ(result_of(crlf(std::string("POST / HTTP/1.1\nHost: h\n") + f
                   + "\n\n0\n\n")),
@@ -271,7 +272,8 @@ TEST(RequestSmuggling, ContentLengthBeyond64BitsStillMeetsATransferEncodingFirst
 
 TEST(RequestSmuggling, ChunkedMustBeTheFinalTransferCoding) {
   for (const char * te : {"chunked, gzip", "chunked,gzip", "gzip", "identity",
-           "chunked, chunked", "chunked\nTransfer-Encoding: gzip", "chunkedx",
+           "chunked, chunked", "chunked\nTransfer-Encoding: chunked",
+           "chunked\nTransfer-Encoding: gzip", "chunkedx",
            "x-chunked", ",", ""}) {
     EXPECT_EQ(result_of(crlf(std::string("POST / HTTP/1.1\nHost: h\n"
                                          "Transfer-Encoding: ")
@@ -419,7 +421,7 @@ TEST(RequestChunked, RefusesMalformedSizeLines) {
   const std::string head =
       crlf("POST / HTTP/1.1\nHost: h\nTransfer-Encoding: chunked\n\n");
   for (const char * line : {"\r\n", "x\r\n", "-1\r\n", "+1\r\n", "0x5\r\n",
-           "5x\r\n", " 5\r\n", "5 \r\n", "5\t\r\n", "5 x\r\n", "5;\x01\r\n",
+           "5x\r\n", " 5\r\n", "5 \r\n", "5\t\r\n", "5 x\r\n", "5 0\r\n", "5;\x01\r\n",
            "5 ;a=b\r\n", "5\t;a\r\n", "5  ;\r\n",
            "5\n", "5\rx", "5;a\nb\r\n", "g\r\n", "\xc3\xa9\r\n", "5;a\x7f\r\n"}) {
     EXPECT_EQ(result_of(head + line + "hello\r\n0\r\n\r\n"),
