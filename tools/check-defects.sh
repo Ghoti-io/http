@@ -771,7 +771,7 @@ plant h2-host-differs-from-authority src/http/h2msg.c testH2conn \
 
 plant h2-priority-update-unchecked src/http/h2conn.c testH2conn \
   'H2Priority.APriorityUpdateThatBreaksARuleEndsTheConnection_Rfc9218_7_1' \
-  '        GHTTP_Result checked = check_priority_update(c, &f);' \
+  '        GHTTP_Result checked = check_priority_update(c, f);' \
   '        GHTTP_Result checked = GHTTP_OK;
         (void)check_priority_update;'
 
@@ -930,8 +930,8 @@ plant h2-stream-state-skip src/http/h2conn.c testH2conn \
 plant h2-rapid-reset-not-counted src/http/h2conn.c testH2conn \
   'H2Abuse.RapidResetStopsAtTheLimitPlusOne_Cve2023_44487' \
   '      GHTTP_Result counted = count_provoked(c);
-      return counted != GHTTP_OK ? counted : on_rst(c, &f);' \
-  '      return on_rst(c, &f);'
+      return counted != GHTTP_OK ? counted : on_rst(c, f);' \
+  '      return on_rst(c, f);'
 
 plant h2-own-resets-not-counted src/http/h2conn.c testH2conn \
   'H2Abuse.ResetsThisEndpointSendsBecauseOfThePeerCountTowardRapidReset' \
@@ -2128,6 +2128,658 @@ plant rules-length-tunnel src/http/rules.c testRules \
   '      if (declared && length == 0) {'
 
 # ---- Run what was queued above ---------------------------------------------------
+
+# ---- The WebSocket session and the rate it holds a peer to ----------------------
+
+plant rate-floor-missing src/http/rate.c testRate \
+  'Rate.AWindowAtTheFloorPassesAndOneByteBelowFails' \
+  '      r->failed = 1;
+      break;' \
+  '      break;'
+
+plant rate-floor-of-its-own src/http/rate.c testRate \
+  'Rate.AWindowAtTheFloorPassesAndOneByteBelowFails' \
+  '(uint64_t)min_bytes_per_second * window_ms' \
+  '(uint64_t)(1000 + 0 * min_bytes_per_second) * window_ms'
+
+plant session-role-client src/http/ws_session.c testWs_session \
+  'WsSession.MaskedTextAndBinaryMessagesAreDelivered @ role-client' \
+  'ghttp_ws_conn_create(a, p->role, &l, p->negotiated, &ws->c)' \
+  'ghttp_ws_conn_create(a, GHTTP_WS_CLIENT, &l, p->negotiated, &ws->c)'
+
+plant session-ping-delivered src/http/ws_session.c testWs_session \
+  'WsSession.AFragmentedMessageIsOneDeliveryAndAPingInsideItIsAnswered @ ping-delivered' \
+  '    if (ev.type == GHTTP_WS_EVENT_TEXT || ev.type == GHTTP_WS_EVENT_BINARY
+        || ev.type == GHTTP_WS_EVENT_CLOSE) {' \
+  '    if (ev.type == GHTTP_WS_EVENT_TEXT || ev.type == GHTTP_WS_EVENT_BINARY
+        || ev.type == GHTTP_WS_EVENT_PING || ev.type == GHTTP_WS_EVENT_CLOSE) {'
+
+plant session-read-ahead src/http/ws_session.c testWs_session \
+  'WsSession.ItDecodesOneDeliveryAndStopsThere @ read-ahead' \
+  '  while (!ws->held_set && !ws->held_app && !is_over(ws)) {' \
+  '  while (!ws->held_app && !is_over(ws)) {'
+
+plant session-message-default src/http/ws_session.c testWs_session \
+  'WsSession.AMessageOfTheCapIsDeliveredAndOneOctetMoreIsNot @ message-default' \
+  '  l.max_frame_payload = min_u64(' \
+  '  l.max_message_bytes = (uint64_t)16 << 20;
+  l.max_frame_payload = min_u64('
+
+plant session-frame-cap-not-applied src/http/ws_session.c testWs_session \
+  'WsSession.AFrameHeaderPastTheFrameCapIsRefusedBeforeItsPayload @ frame-cap-16' \
+  '  l.max_frame_payload = min_u64(l.max_frame_payload, l.max_message_bytes);' \
+  '  l.max_frame_payload = l.max_message_bytes;'
+
+plant session-fragments-unset src/http/ws_session.c testWs_session \
+  'WsSession.TheFragmentCapIsTheServers @ fragments-unset' \
+  '  GHTTP_WsLimits l = p->limits;' \
+  '  GHTTP_WsLimits l = p->limits;
+  l.max_fragments = GHTTP_WS_DEFAULT_MAX_FRAGMENTS;'
+
+plant session-control-unset src/http/ws_session.c testWs_session \
+  'WsSession.TheControlFrameCapIsTheServersAndCountsPerInterval @ control-unset' \
+  '  GHTTP_WsLimits l = p->limits;' \
+  '  GHTTP_WsLimits l = p->limits;
+  l.max_control_per_interval = GHTTP_WS_DEFAULT_MAX_CONTROL_PER_INTERVAL;'
+
+plant session-codec-unticked src/http/ws_session.c testWs_session \
+  'WsSession.APeerThatPingsEveryThirtySecondsLivesForHoursOfVirtualTime @ codec-unticked' \
+  '  ghttp_ws_conn_tick(ws->c, ws->now);
+}' \
+  '  (void)0;
+}'
+
+plant session-stream-chunk-unset src/http/ws_session.c testWs_session \
+  'WsSessionStream.APartIsAtMostTheChunkAndThePartsJoinToTheMessage @ stream-chunk-unset' \
+  'ghttp_ws_conn_set_streaming(ws->c, part)' \
+  'ghttp_ws_conn_set_streaming(ws->c, (size_t)1 << 20)'
+
+plant session-stream-total-uncapped src/http/ws_session.c testWs_session \
+  'WsSessionStream.TheMessageCapIsTheWholeMessagesNotAParts @ stream-total-uncapped' \
+  '  l.max_buffered_bytes = ws->buffered_max;' \
+  '  l.max_message_bytes = part != 0 ? (uint64_t)1 << 40 : l.max_message_bytes;
+  l.max_buffered_bytes = ws->buffered_max;'
+
+plant session-pending-end src/http/ws_session.c testWs_session \
+  'WsSessionStream.AFrameThatEndsWhereAPartDoesIsFinishedWithNoFurtherOctet @ pending-end' \
+  '  return ws && ws->pump_after && !ws->held_set && !ws->held_app && !is_over(ws);' \
+  '  return (ws != NULL) && 0;'
+
+plant session-no-ping src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.APingGoesOutAtTheIntervalAndNotAMillisecondBefore @ no-ping' \
+  '      (void)ghttp_ws_conn_send_ping(ws->c, NULL, 0);' \
+  '      (void)0;'
+
+plant session-ping-from-open src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.TheIntervalRunsFromTheLastFrameReceivedNotFromTheOpening @ ping-from-open' \
+  '    rearm_ping(ws, ws->now);
+    rearm_idle(ws, ws->now);
+  }
+  if (!now_in) {' \
+  '    rearm_idle(ws, ws->now);
+  }
+  if (!now_in) {'
+
+plant session-pong-no-reset src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.AnyFrameRestartsTheIdleTimeAPongIncluded @ pong-no-reset' \
+  '    rearm_idle(ws, ws->now);
+  }
+  if (!now_in) {' \
+  '  }
+  if (!now_in) {'
+
+plant session-idle-never src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.APeerThatIsSilentForTheIdleTimeIsClosedWith1000 @ idle-never' \
+  '    if (now >= ws->idle_at) {' \
+  '    if (0 && now >= ws->idle_at) {'
+
+plant session-idle-while-paused src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.ThePeersClocksStandStillWhileTheApplicationIsNotReading @ idle-while-paused' \
+  '  return !ws->frozen && ws->phase == GHTTP_WS_SESSION_OPEN;' \
+  '  return ws->phase == GHTTP_WS_SESSION_OPEN;'
+
+plant session-frame-clock-header src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.ThePartOfAHeaderIsAFrameInProgressToo @ frame-clock-header' \
+  '    ws->fr_on = 1;
+    ghttp_rate_progress(&ws->fr, ws->now, n);' \
+  '    ws->fr_on = n > 1;
+    ghttp_rate_progress(&ws->fr, ws->now, n);'
+
+plant session-frame-clock-per-message src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.EachFrameOfAMessageHasAClockOfItsOwn @ frame-clock-per-message' \
+  '    ghttp_rate_start(&ws->fr, ws->now, ws->frame_pace.grace_ms);
+    ws->fr_on = 1;' \
+  '    if (ws->fr.last == 0) {
+      ghttp_rate_start(&ws->fr, ws->now, ws->frame_pace.grace_ms);
+    }
+    ws->fr_on = 1;'
+
+plant session-frame-rate-floor src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.OneOctetASecondInsideABigFrameIsProgressAndStillBelowTheFloor @ frame-rate-floor' \
+  '  ws->frame_pace = p->frame_pace;' \
+  '  ws->frame_pace = p->frame_pace;
+  ws->frame_pace.min_bytes_per_second = 0;'
+
+plant session-close-timer-from-queue src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.ThePeerOwesAnAnswerFromTheMomentOurCloseHasLeft @ close-timer-from-queue' \
+  '    ws->we_closed_first = st == GHTTP_WS_STATE_CLOSING;' \
+  '    ws->we_closed_first = st == GHTTP_WS_STATE_CLOSING;
+    ws->close_timer_on = ws->we_closed_first;
+    ws->close_at = ghttp_rate_add_sat(ws->now, ws->close_ms);'
+
+plant session-close-timer-off src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.ThePeerOwesAnAnswerFromTheMomentOurCloseHasLeft @ close-timer-off' \
+  '  if (ws->close_timer_on && ws->phase == GHTTP_WS_SESSION_CLOSING && now >= ws->close_at) {' \
+  '  if (0 && ws->close_timer_on && ws->phase == GHTTP_WS_SESSION_CLOSING && now >= ws->close_at) {'
+
+plant session-write-clock-h1 src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.OutputThePeerDoesNotTakeEndsTheWebSocketAfterTheStall @ write-clock-h1' \
+  '  if (ws->wr_on && out_size(ws) > 0) {' \
+  '  if (0 && ws->wr_on && out_size(ws) > 0) {'
+
+plant session-drain-no-1001 src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.AStopSendsCloseGoingAway @ drain-no-1001' \
+  '    close_for(ws, 1001, "going away");' \
+  '    (void)0;'
+
+plant session-drain-past-deadline src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.AStopEndsAWebSocketWhoseDeadlineComesBeforeTheCloseTimer @ drain-past-deadline' \
+  '  if (ws->drain_on && now >= ws->drain_at) {' \
+  '  if (0 && ws->drain_on && now >= ws->drain_at) {'
+
+plant session-send-backpressure-fails src/http/ws_session.c testWs_session_send \
+  'WsSessionSend.TheQueueIsBoundedAndASendTakesWhatFitsAndSucceeds @ send-backpressure' \
+  '    if (ghttp_ws_conn_output_size(ws->c) >= ws->output_max) {
+      break;
+    }' \
+  '    if (ghttp_ws_conn_output_size(ws->c) >= ws->output_max) {
+      result = GHTTP_ERR_LIMIT;
+      break;
+    }'
+
+plant session-send-unbounded src/http/ws_session.c testWs_session_send \
+  'WsSessionSend.TheQueueIsBoundedAndASendTakesWhatFitsAndSucceeds @ send-unbounded' \
+  '    if (ghttp_ws_conn_output_size(ws->c) >= ws->output_max) {
+      break;
+    }' \
+  '    if (0) {
+      break;
+    }'
+
+plant session-send-call-cap src/http/ws_session.c testWs_session_send \
+  'WsSessionSend.ACallOverTheMessageCapQueuesNothing @ send-call-cap' \
+  '  if (len > ws->max_message || ws->send_total > ws->max_message - len) {' \
+  '  if (ws->send_total > ws->max_message - len) {'
+
+plant session-send-total-cap src/http/ws_session.c testWs_session_send \
+  'WsSessionSend.ACallOverTheMessageCapQueuesNothing @ send-total-cap' \
+  '  if (len > ws->max_message || ws->send_total > ws->max_message - len) {' \
+  '  if (len > ws->max_message) {'
+
+plant session-send-utf8-unchecked src/http/ws_session.c testWs_session_send \
+  'WsSessionSend.TextThatIsNotUtf8IsRefusedBeforeAnyOfItIsQueued @ send-utf8-unchecked' \
+  '    if (len > 0 && ghttp_ws_utf8_feed(&v, data, len) != GHTTP_OK) {
+      return GHTTP_ERR_INVALID;
+    }' \
+  '    (void)v;'
+
+plant session-deflate-min src/http/ws_session.c testWs_session_deflate \
+  'WsSessionDeflate.ShortMessagesGoOutUncompressedAndLongOnesCompressed @ deflate-min' \
+  '  ghttp_ws_conn_set_compress_min(ws->c, p->compress_min_bytes);' \
+  '  ghttp_ws_conn_set_compress_min(ws->c, 0);'
+
+plant session-deflate-uncounted src/http/ws_session.c testWs_session_deflate \
+  'WsSessionDeflate.ACompressionAllocationGoesThroughTheWebSocketsAllocator @ deflate-uncounted' \
+  'ghttp_ws_conn_create(a, p->role, &l, p->negotiated, &ws->c)' \
+  'ghttp_ws_conn_create(NULL, p->role, &l, p->negotiated, &ws->c)'
+
+plant session-limits-unpassed src/http/ws_session.c testWs_session_deflate \
+  'WsSessionDeflate.AMessageThatInflatesPastTheCapIsRefusedAtTheOctetAndHeldNoLarger @ bomb-uncapped' \
+  'ghttp_ws_conn_create(a, p->role, &l, p->negotiated, &ws->c)' \
+  'ghttp_ws_conn_create(a, p->role, NULL, p->negotiated, &ws->c)'
+
+plant session-ratio-unset src/http/ws_session.c testWs_session_deflate \
+  'WsSessionDeflate.TheExpansionRatioLimitEndsABombEarlierThanTheMessageCap @ ratio-unset' \
+  '  GHTTP_WsLimits l = p->limits;' \
+  '  GHTTP_WsLimits l = p->limits;
+  l.max_expansion_ratio = GHTTP_WS_DEFAULT_MAX_EXPANSION_RATIO;'
+
+replay_plant fuzz-ws-ping-clock src/http/ws_session.c ws-session \
+  'a tick left a deadline that is not in the future' \
+  '      ws->ping_at = ghttp_rate_add_sat(ws->ping_at, ws->ping_ms);
+      if (ws->ping_at <= now) {
+        ws->ping_at = ghttp_rate_add_sat(now, ws->ping_ms);
+      }' \
+  ''
+
+replay_plant fuzz-ws-read-ahead src/http/ws_session.c ws-session \
+  'octets were read while a delivery was held' \
+  '  while (!ws->held_set && !ws->held_app && !is_over(ws)) {' \
+  '  while (!ws->held_app && !is_over(ws)) {'
+
+replay_plant fuzz-ws-part-over-chunk src/http/ws_session.c ws-session \
+  'a delivery larger than the cap' \
+  'ghttp_ws_conn_set_streaming(ws->c, part)' \
+  'ghttp_ws_conn_set_streaming(ws->c, part * 2)'
+
+replay_plant fuzz-ws-abort-silent src/http/ws_session.c ws-session \
+  'an aborted WebSocket delivered no CLOSE' \
+  '  }
+  end_event(ws, 1006);
+}' \
+  '  }
+}'
+
+replay_plant fuzz-ws-close-twice src/http/ws_session.c ws-session \
+  'has_delivery disagrees with take' \
+  '  if (ws->final_pending && !ws->final_delivered) {' \
+  '  if (ws->final_pending) {'
+
+replay_plant fuzz-ws-memory-bound src/http/ws_session.c ws-session \
+  'the session held more memory than its limits allow' \
+  '  ws->a = a;
+' \
+  '  ws->a = a;
+  (void)gcu_allocator_malloc(a, (size_t)8 << 20);
+'
+
+replay_plant fuzz-ws-leak src/http/ws_session.c ws-session \
+  'memory was left allocated after destroy' \
+  '  if (ws) {
+    ghttp_ws_conn_destroy(ws->c);
+    gcu_allocator_free(ws->a, ws);' \
+  '  if (ws) {
+    gcu_allocator_free(ws->a, ws);'
+
+plant session-unfreeze-keeps-frame-clock src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.AFrameClockStartsAgainWhenTheApplicationReadsAfterAHeldPart @ unfreeze-restarts-frame-clock' \
+  '  arm_peer_clocks(ws, now);
+  if (ws->fr_on) {
+    ghttp_rate_restart(&ws->fr, now);
+  }
+}' \
+  '  arm_peer_clocks(ws, now);
+}'
+
+plant session-ping-no-catch-up src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.APingAfterALongGapIsOneAndTheNextIsAnIntervalFromNow @ ping-catch-up' \
+  '      if (ws->ping_at <= now) {
+        ws->ping_at = ghttp_rate_add_sat(now, ws->ping_ms);
+      }
+' \
+  ''
+
+plant session-second-stop-ignored src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.ASecondStopWithAnEarlierDeadlineMovesTheDeadlineUp @ second-stop-earlier' \
+  '  if (!ws->drain_on || deadline_ms < ws->drain_at) {' \
+  '  if (!ws->drain_on) {'
+
+plant session-write-deadline-no-window src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.TheWriteDeadlineIsTheEarlierOfTheStallAndTheEndOfTheRateWindow @ write-window-in-deadline' \
+  'min_u64(ghttp_rate_stall_at(&ws->wr, ws->write_pace.stall_ms),
+                            ghttp_rate_window_end(&ws->wr, ws->write_pace.window_ms))' \
+  'ghttp_rate_stall_at(&ws->wr, ws->write_pace.stall_ms)'
+
+plant session-oom-after-close-kept-open src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.AnAllocationFailureAfterOurCloseEndsTheWebSocketAtOnce @ oom-after-close' \
+  '    end_event(ws, 1011);
+  } else {
+    abort_ws(ws);
+  }' \
+  '    end_event(ws, 1011);
+  }'
+
+plant session-close-timer-early src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.AnIdleCloseWithASilentPeerEndsAtTheCloseTime @ close-silent-peer' \
+  'now >= ws->close_at) {
+    tell(ws, GHTTP_WS_REPORT_NO_CLOSE);' \
+  'now + 1 >= ws->close_at) {
+    tell(ws, GHTTP_WS_REPORT_NO_CLOSE);'
+
+plant session-frame-stall-early src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.AFrameCutAtEveryOctetIsHeldToTheStallTimeAndNotBeyond @ cut-frame-stall' \
+  'now >= ghttp_rate_stall_at(&ws->fr, ws->frame_pace.stall_ms)) {' \
+  'now + 1 >= ghttp_rate_stall_at(&ws->fr, ws->frame_pace.stall_ms)) {'
+
+plant session-idle-state-kept src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.ThousandIdleCompressedConnectionsHoldNoCompressionState @ idle-state-per-connection' \
+  '  ws->output_max = p->output_max_bytes;
+' \
+  '  ws->output_max = p->output_max_bytes;
+  (void)gcu_allocator_malloc(a, 65536);
+'
+
+plant session-worst-case-exceeded src/http/ws_session.c testWs_session_verify \
+  'WsSessionVerify.TheWorstCaseOfOneConnectionAtTheDefaultsIsWithinTheStatedFigure @ worst-case-memory' \
+  '  binary = binary != 0;
+  end = end != 0;
+' \
+  '  binary = binary != 0;
+  end = end != 0;
+  (void)gcu_allocator_malloc(ws->a, (size_t)1 << 20);
+'
+
+plant session-send-failure-swallowed src/http/ws_session.c testWs_session_parity \
+  'WsSessionParity.EveryAllocationFailingInTurnEndsAWebSocketAndLeaksNothing @ sweep-send-outcome' \
+  '      result = after_send(ws, r);
+      break;' \
+  '      (void)after_send(ws, r);
+      break;'
+
+plant session-create-leak-on-error src/http/ws_session.c testWs_session_parity \
+  'WsSessionParity.EveryAllocationFailingInTurnEndsAWebSocketAndLeaksNothing @ sweep-leak' \
+  '  if (r != GHTTP_OK) {
+    ghttp_ws_session_destroy(ws);' \
+  '  if (r != GHTTP_OK) {'
+
+plant session-admit-not-worst src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.ACompressedFrameIsAdmittedWhenTheQueueIsJustUnderItsBound @ send-compressed-admit' \
+  'ws->output_max + FRAME_WORST(ws->quantum) + CONTROL_SLACK;' \
+  'ws->output_max + ws->quantum + CONTROL_SLACK;'
+
+plant session-ping-unreserved src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.AnApplicationThatPingsInALoopIsRefusedBeforeTheRoomOfTheCloseAndThePongIsUsed @ ping-unreserved' \
+  '  const size_t reserve = 2 * (header + GHTTP_WS_MAX_CONTROL_PAYLOAD);' \
+  '  const size_t reserve = 0;'
+
+plant session-drain-close-gated-on-room src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.AStopSendsItsCloseWithTheQueueFullOfPings @ drain-full-queue' \
+  '  if (ws->phase == GHTTP_WS_SESSION_OPEN) {
+    close_for(ws, 1001, "going away");' \
+  '  if (ws->phase == GHTTP_WS_SESSION_OPEN && ghttp_ws_conn_output_size(ws->c) < ws->output_max) {
+    close_for(ws, 1001, "going away");'
+
+plant session-idle-close-gated-on-room src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.TheIdleCloseIsQueuedWithTheQueueFullAndNoDeadlineIsLeftInThePast @ idle-full-queue' \
+  '      close_for(ws, 1000, "idle");' \
+  '      if (ghttp_ws_conn_output_size(ws->c) < ws->output_max) {
+        close_for(ws, 1000, "idle");
+      }'
+
+plant session-ping-clock-stuck src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.APingThatCannotBeQueuedStillMovesItsClock @ ping-clock-stuck' \
+  '        sync(ws);
+      }
+      ws->ping_at = ghttp_rate_add_sat(ws->ping_at, ws->ping_ms);
+      if (ws->ping_at <= now) {
+        ws->ping_at = ghttp_rate_add_sat(now, ws->ping_ms);
+      }
+' \
+  '        sync(ws);
+        ws->ping_at = ghttp_rate_add_sat(ws->ping_at, ws->ping_ms);
+        if (ws->ping_at <= now) {
+          ws->ping_at = ghttp_rate_add_sat(now, ws->ping_ms);
+        }
+      }
+'
+
+plant session-write-grace-once src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.TheWriteGraceAppliesToOutputThatBeginsLongAfterTheLast @ write-grace-per-output' \
+  '    ghttp_rate_set_grace(&ws->wr, ws->now, ws->write_pace.grace_ms);
+' \
+  ''
+
+plant session-held-kept-on-close src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.ACloseSentWhileAMessageIsHeldIsAnsweredAndTheCloseTimerDoesNotRunOut @ close-while-held' \
+  '    if (discarding(ws) && ws->held_set && ws->held.type == GHTTP_WS_DELIVERY_MESSAGE) {' \
+  '    if (0 && discarding(ws) && ws->held_set && ws->held.type == GHTTP_WS_DELIVERY_MESSAGE) {'
+
+plant session-closing-keeps-messages src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.ACloseSentWhileAMessageIsHeldIsAnsweredAndTheCloseTimerDoesNotRunOut @ closing-discards' \
+  'EVENT_BINARY) && discarding(ws)) {' \
+  'EVENT_BINARY) && 0 && discarding(ws)) {'
+
+plant session-reoffer-unchecked src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.TheRemainderOfATextMessageIsCheckedWhateverWasOfferedBefore @ reoffer-validated' \
+  '  if (!binary) {
+    // The whole call before any of it: nothing is queued from text that is not UTF-8.' \
+  '  if (!binary && !ws->send_open) {
+    // The whole call before any of it: nothing is queued from text that is not UTF-8.'
+
+plant session-chunk-above-frame src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.APartIsNeverLargerThanTheFrameItIsCutFromWhateverTheChunkSays @ chunk-lowered-to-frame' \
+  'min_u64(min_u64(p->part_bytes, l.max_frame_payload), (uint64_t)1 << 30)' \
+  'min_u64(p->part_bytes, (uint64_t)1 << 30)'
+
+plant session-output-wrap-unchecked src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.AnOutputBoundThatTheMarginWouldWrapIsRefusedAtCreation @ output-wrap-create' \
+  'p->output_max_bytes <= SIZE_MAX / 4' \
+  'p->output_max_bytes <= SIZE_MAX'
+
+plant session-read-after-close src/http/ws_session.c testWs_session_review \
+  'WsSessionReview.OctetsAfterThePeersCloseAreNotReadAndNotAnError @ after-close-unread' \
+  '  return ws && !ws->held_set && !ws->held_app && !is_over(ws);' \
+  '  return ws && !ws->held_set && !ws->held_app && ws->phase < GHTTP_WS_SESSION_ABORTED;'
+
+plant rate-floor-at-the-floor-fails src/http/rate.c testRate \
+  'Rate.AWindowAtTheFloorPassesAndOneByteBelowFails' \
+  '    if (r->win_bytes * 1000u < (uint64_t)min_bytes_per_second * window_ms) {' \
+  '    if (r->win_bytes * 1000u <= (uint64_t)min_bytes_per_second * window_ms) {'
+
+plant rate-restart-forgets-grace src/http/rate.c testRate \
+  'Rate.ARestartKeepsTheGraceAndForgetsTheWindowBeforeIt' \
+  'void ghttp_rate_restart(GHTTP_Rate * r, uint64_t now) {
+  r->last = now;
+  r->win_start = now > r->grace_end ? now : r->grace_end;' \
+  'void ghttp_rate_restart(GHTTP_Rate * r, uint64_t now) {
+  r->last = now;
+  r->win_start = now;'
+
+plant rate-counts-before-the-window src/http/rate.c testRate \
+  'Rate.OctetsBeforeTheWindowOpensAreNotCountedButAreProgress' \
+  '  if (now >= r->win_start) {
+    r->win_bytes += n;' \
+  '  if (1) {
+    r->win_bytes += n;'
+
+plant session-sock-h1-write-clock-off src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.OutputThePeerDoesNotTakeEndsTheWebSocketAfterTheStall @ write-clock-h1' \
+  '    ghttp_rate_open_window(&ws->wr, ws->now);
+    ws->wr_on = 1;' \
+  '    ghttp_rate_open_window(&ws->wr, ws->now);'
+
+plant session-sock-h1-rate-floor-off src/http/ws_session.c testWs_session_timers \
+  'WsSessionTimers.AWriteRateBelowTheFloorEndsItBeforeTheStall @ write-rate-floor' \
+  '        ws->write_pace.min_bytes_per_second);' \
+  '        0);'
+
+plant session-autobahn-close-code-lost src/http/ws_session.c testWs_session_autobahn \
+  'WsSessionAutobahn.EveryRuleHolds @ autobahn-deliveries' \
+  '    event->code = ws->final_code;' \
+  '    event->code = 1006;'
+
+plant session-autobahn-output-hidden src/http/ws_session.c testWs_session_autobahn \
+  'WsSessionAutobahn.EveryRuleHolds @ autobahn-output' \
+  '  return ghttp_ws_conn_output(ws->c, len);
+}
+
+size_t ghttp_ws_session_output_size' \
+  '  *len = 0;
+  return NULL;
+}
+
+size_t ghttp_ws_session_output_size'
+
+plant session-autobahn-lone-octet-dropped src/http/ws_session.c testWs_session_autobahn \
+  'WsSessionAutobahn.EveryRuleHolds @ autobahn-pieces' \
+  '  run_timers(ws);
+  feed_inner(ws, data ? data : (const uint8_t *)"", len, consumed);' \
+  '  run_timers(ws);
+  if (len == 1) {
+    *consumed = 1;
+    return GHTTP_OK;
+  }
+  feed_inner(ws, data ? data : (const uint8_t *)"", len, consumed);'
+
+plant session-unsent-answer-clean src/http/ws_session.c testWs_session_ends \
+  'WsSessionEnds.ACloseWhoseAnswerNeverLeftIsNotClean @ session-unsent-answer' \
+  '    ws->held.clean = 0;' \
+  '    ws->held.clean = 1;'
+
+plant session-reader-not-waited-for-h1 src/http/ws_session.c testWs_session_ends \
+  'WsSessionHold.NothingIsDecodedWhileTheReaderIsAway @ hold-reads-on' \
+  '    ws->held_app = 1;' \
+  '    ws->held_app = 0;'
+
+plant session-hold-runs-clocks src/http/ws_session.c testWs_session_ends \
+  'WsSessionHold.ThePeersClocksWaitForTheReader @ hold-stops-clocks' \
+  '    ws->held_app = 1;
+    freeze(ws);' \
+  '    ws->held_app = 1;'
+
+plant session-hold-keeps-the-peers-close src/http/ws_session.c testWs_session_ends \
+  'WsSessionHold.ACloseSentMeanwhileLetsThePeersAnswerIn @ hold-keeps-close-out' \
+  '    if (discarding(ws) && ws->held_app) {' \
+  '    if (0) {'
+
+plant session-close-twice src/http/ws_session.c testWs_session \
+  'WsSession.ThePeersCloseIsDeliveredOnceAndAnsweredWithItsCode @ close-twice' \
+  '    if (event->type == GHTTP_WS_DELIVERY_CLOSE) {
+      ws->final_delivered = 1;
+    }
+' \
+  '    if (event->type == GHTTP_WS_DELIVERY_CLOSE) {
+      ws->held_set = !ws->final_delivered;
+      ws->final_delivered = 1;
+    }
+'
+
+plant session-drain-kind-replaced src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.AStopThatRanOutGivesBackTheReasonOfTheDeadlineThatHeld @ report-stopped' \
+  '    ws->drain_why = why;
+  }' \
+  '  }
+  ws->drain_why = why;'
+
+plant session-last-end-counted src/http/ws_session.c testWs_session_ends \
+  'WsSessionEnds.TheFirstThingThatEndedItIsItsCode @ end-code-first' \
+  '  if (ws->end_code == 0) {
+    ws->end_code = code;
+  }
+' \
+  '  ws->end_code = code;
+'
+
+plant session-ping-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.APingThatWasDueAndASilentPeerAreToldApart @ report-ping' \
+  'tell(ws, GHTTP_WS_REPORT_PING);' \
+  '(void)0;'
+
+plant session-idle-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.APingThatWasDueAndASilentPeerAreToldApart @ report-idle' \
+  'tell(ws, GHTTP_WS_REPORT_IDLE);' \
+  '(void)0;'
+
+plant session-no-close-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.APeerThatDoesNotAnswerTheClose @ report-no-close' \
+  'tell(ws, GHTTP_WS_REPORT_NO_CLOSE);' \
+  '(void)0;'
+
+plant session-slow-frame-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.AFrameThatTakesTooLong @ report-slow-frame' \
+  'tell(ws, GHTTP_WS_REPORT_SLOW_FRAME);' \
+  '(void)0;'
+
+plant session-slow-write-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.OutputThePeerDoesNotTake @ report-slow-write' \
+  'tell(ws, GHTTP_WS_REPORT_SLOW_WRITE);' \
+  '(void)0;'
+
+plant session-too-big-as-protocol src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-too-big' \
+  'code == GHTTP_WS_CLOSE_MESSAGE_TOO_BIG ' \
+  '0 '
+
+plant session-too-many-as-protocol src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-too-many' \
+  'code == GHTTP_WS_CLOSE_POLICY_VIOLATION ' \
+  '0 '
+
+plant session-protocol-as-internal src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-protocol' \
+  '                      : GHTTP_WS_REPORT_PROTOCOL);' \
+  '                      : GHTTP_WS_REPORT_INTERNAL);'
+
+plant session-codec-memory-as-internal src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.MemoryThatRanOutIsToldAsThat @ report-codec-memory' \
+  '        r == GHTTP_ERR_OOM ' \
+  '        r == GHTTP_ERR_IO '
+
+plant session-carrier-memory-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.MemoryThatRanOutIsToldAsThat @ report-carrier-memory' \
+  'tell(ws, GHTTP_WS_REPORT_OUT_OF_MEMORY);' \
+  '(void)0;'
+
+plant session-input-end-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.ATransportThatEndedWithNoCloseIsToldAndOneThatEndedAfterItIsNot @ report-input-ended' \
+  '    tell(ws, GHTTP_WS_REPORT_PEER_ENDED);
+    abort_ws(ws);' \
+  '    abort_ws(ws);'
+
+plant session-half-close-unreported src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.ATransportThatEndedWithNoCloseIsToldAndOneThatEndedAfterItIsNot @ report-half-closed' \
+  '    tell(ws, GHTTP_WS_REPORT_PEER_ENDED);
+    ws->phase' \
+  '    ws->phase'
+
+plant session-zero-clock-runs src/http/ws_session.c testWs_session_ends \
+  'WsSessionEnds.NoClockRunsWhenNoneIsAskedFor @ zero-clock' \
+  '  return ms == 0 ? GHTTP_NO_DEADLINE : ghttp_rate_add_sat(now, ms);' \
+  '  return ghttp_rate_add_sat(now, ms);'
+
+plant session-close-time-unchecked src/http/ws_session.c testWs_session_ends \
+  'WsSessionEnds.SettingsThatCannotWorkAreRefused @ config-close' \
+  '      && p->close_ms != 0 && pace_ok(&p->frame_pace)' \
+  '      && pace_ok(&p->frame_pace)'
+
+plant session-room-unbounded src/http/ws_session.c testWs_session_ends \
+  'WsSessionEnds.ThereIsRoomUntilTheOutputBoundIsReached @ room-bound' \
+  '      && ghttp_ws_conn_output_size(ws->c) < ws->output_max;' \
+  '      && ghttp_ws_conn_output_size(ws->c) < SIZE_MAX;'
+
+plant session-client-as-server src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.ItMasksWhatItWritesAndTakesNothingMasked @ client-role' \
+  'ghttp_ws_conn_create(a, p->role, &l, p->negotiated, &ws->c)' \
+  'ghttp_ws_conn_create(a, GHTTP_WS_SERVER, &l, p->negotiated, &ws->c)'
+
+plant session-client-does-not-linger src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.AfterTheHandshakeItWaitsForTheServerToClose @ client-lingers' \
+  '  if (ws->client && ws->owns_transport) {' \
+  '  if (0 && ws->client) {'
+
+plant session-client-lingers-on-a-stream src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.OnAStreamOfASharedTransportThereIsNothingToWaitFor @ client-h2-lingers' \
+  '  if (ws->client && ws->owns_transport) {' \
+  '  if (ws->client) {'
+
+plant session-client-peer-end-unheard src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.AfterTheHandshakeItWaitsForTheServerToClose @ client-peer-closed' \
+  '    stop_lingering(ws);
+  } else if (!is_over(ws)) {
+    tell(ws, GHTTP_WS_REPORT_PEER_ENDED);
+    abort_ws(ws);' \
+  '    (void)0;
+  } else if (!is_over(ws)) {
+    tell(ws, GHTTP_WS_REPORT_PEER_ENDED);
+    abort_ws(ws);'
+
+plant session-client-lingers-for-ever src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.AServerThatDoesNotCloseIsWaitedForNoLongerThanTheCloseTime @ client-linger-time' \
+  '  if (ws->phase == GHTTP_WS_SESSION_LINGERING && now >= ws->close_at) {' \
+  '  if (0 && now >= ws->close_at) {'
+
+plant session-client-stop-unheard src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.AStopEndsTheWait @ client-stop-lingering' \
+  '    close_for(ws, 1001, "going away");
+  } else if (ws->phase == GHTTP_WS_SESSION_LINGERING) {' \
+  '    close_for(ws, 1001, "going away");
+  } else if (0) {'
+
+plant session-client-control-room-unmasked src/http/ws_session.c testWs_session_client \
+  'WsSessionClient.PingsInALoopLeaveRoomForAMaskedPongAndClose @ client-control-room' \
+  'ws->client ? 6 : 2' \
+  '2'
+
 
 run_queued
 

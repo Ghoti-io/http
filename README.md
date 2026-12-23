@@ -174,6 +174,7 @@ only the header you need.
 | --- | --- | --- |
 | Accept or ask for a WebSocket | [`ws_handshake.h`](include/ghoti.io/http/ws_handshake.h) | `ghttp_ws_server_handshake()`, `ghttp_ws_client_handshake_create()` |
 | Exchange messages | [`ws_conn.h`](include/ghoti.io/http/ws_conn.h) | `ghttp_ws_conn_create()`, `ghttp_ws_conn_feed()`, `ghttp_ws_conn_send_message()` |
+| Have pings, time limits and the closing handshake done for you | [`ws_session.h`](include/ghoti.io/http/ws_session.h) | `ghttp_ws_session_create()`, `ghttp_ws_session_feed()`, `ghttp_ws_session_take()` |
 | Carry a WebSocket over HTTP/2 | [`ws_h2.h`](include/ghoti.io/http/ws_h2.h) | `ghttp_ws_h2_create()` |
 
 ## More examples
@@ -437,7 +438,8 @@ client got: hello
 - **HTTP/2 and WebSocket connections need a clock.** Some limits count frames for
   each 10 seconds. Call `ghttp_h2_conn_tick()` or `ghttp_ws_conn_tick()` with the
   time as you go. Without it the counts never start again, and a long connection
-  ends up refused.
+  ends up refused. A WebSocket session (`ws_session.h`) does this for you, and tells
+  you when to call it next.
 - **Send HTTP/2 data in a loop.** `ghttp_h2_conn_send_data()` takes only as much
   as the peer has room for. Offer the rest after a `WINDOW_UPDATE` event.
 - **Check the `Origin` of a WebSocket request.** Any website can make a visitor's

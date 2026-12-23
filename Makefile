@@ -605,7 +605,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 # Debug build commands
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 # Fuzz commands
-.PHONY: fuzz fuzz-clean fuzz-replay
+.PHONY: fuzz fuzz-clean fuzz-replay check-alloc-sweep
 # Oracle commands
 .PHONY: oracle-probe oracle-build oracle-version check-oracle check-oracle-gate
 
@@ -1427,9 +1427,10 @@ $(eval $(call fuzz-rule,fuzz_ws_conn,ws-conn))
 $(eval $(call fuzz-rule,fuzz_ws_roundtrip,ws-roundtrip))
 $(eval $(call fuzz-rule,fuzz_ws_handshake,ws-handshake))
 $(eval $(call fuzz-rule,fuzz_ws_h2,ws-h2))
+$(eval $(call fuzz-rule,fuzz_ws_session,ws-session))
 
 fuzz: ## Build and run every fuzzer for $(FUZZ_TIME) seconds each
-fuzz: fuzz-run-parse fuzz-run-roundtrip fuzz-run-hpack fuzz-run-hpack-roundtrip fuzz-run-h2conn fuzz-run-ws-conn fuzz-run-ws-roundtrip fuzz-run-ws-handshake fuzz-run-ws-h2
+fuzz: fuzz-run-parse fuzz-run-roundtrip fuzz-run-hpack fuzz-run-hpack-roundtrip fuzz-run-h2conn fuzz-run-ws-conn fuzz-run-ws-roundtrip fuzz-run-ws-handshake fuzz-run-ws-h2 fuzz-run-ws-session
 
 # The replay needs no libFuzzer and no clang: each harness is built with the
 # ordinary compiler and flags against the archive, and every file of its
@@ -1439,7 +1440,7 @@ fuzz: fuzz-run-parse fuzz-run-roundtrip fuzz-run-hpack fuzz-run-hpack-roundtrip 
 # corpus directory with no files fails: a replay over nothing reports success
 # over a population of zero. FUZZ_REPLAY_NAMES narrows it (check-defects
 # replays one harness).
-FUZZ_REPLAY_NAMES ?= parse roundtrip hpack hpack-roundtrip h2conn ws-conn ws-roundtrip ws-handshake ws-h2
+FUZZ_REPLAY_NAMES ?= parse roundtrip hpack hpack-roundtrip h2conn ws-conn ws-roundtrip ws-handshake ws-h2 ws-session
 FUZZ_REPLAY_DIR := $(APP_DIR)/fuzz-replay
 fuzz_harness = fuzz_$(subst -,_,$1)
 
@@ -1463,6 +1464,36 @@ fuzz-replay: $(foreach n,$(FUZZ_REPLAY_NAMES),$(FUZZ_REPLAY_DIR)/replay_$(call f
 			2> $(FUZZ_REPLAY_DIR)/$$n.log \
 			|| { tail -2 $(FUZZ_REPLAY_DIR)/$$n.log >&2; \
 				printf 'fuzz-replay: FAILED %s\n' "$$n" >&2; exit 1; }; \
+	done
+
+# The allocation sweep: a harness over its corpus once for every allocation the C
+# code makes, with that one refused, and again with every later one refused too.
+# tests/fuzz/sweep_main.cpp says what has to hold. SWEEP_JOBS is how many files at
+# once, and SWEEP_ARGS passes more, such as --limit. A harness is swept when it
+# allows for a refusal (sweep.h).
+SWEEP_NAMES ?= ws-session
+SWEEP_JOBS ?= $(shell nproc 2>/dev/null || echo 1)
+SWEEP_ARGS ?=
+
+$(FUZZ_REPLAY_DIR)/sweep_%$(EXE_EXTENSION): tests/fuzz/%.cpp tests/fuzz/sweep_main.cpp \
+		$(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@printf "\n### Linking allocation sweep: $* ###\n"
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDE) -rdynamic -MMD -MP -MF $(@D)/sweep_$*.d -o $@ \
+		$< tests/fuzz/sweep_main.cpp $(LDFLAGS) $(HTTPLIBRARY) $(DEP_LIBS)
+
+check-alloc-sweep: ## Refuse every allocation of a corpus, one at a time and from each on (glibc only)
+check-alloc-sweep: $(foreach n,$(SWEEP_NAMES),$(FUZZ_REPLAY_DIR)/sweep_$(call fuzz_harness,$n)$(EXE_EXTENSION))
+	@for n in $(SWEEP_NAMES); do \
+		files=$$(find $(FUZZ_CORPUS)/$$n -type f 2>/dev/null | sort); \
+		if [ -z "$$files" ]; then \
+			printf 'check-alloc-sweep: %s: no corpus files; this measures nothing\n' "$$n" >&2; exit 1; \
+		fi; \
+		printf '%s: ' "$$n"; \
+		LD_LIBRARY_PATH="$(TEST_LD_PATH)" \
+			$(FUZZ_REPLAY_DIR)/sweep_fuzz_$$(echo $$n | tr - _)$(EXE_EXTENSION) \
+			--jobs $(SWEEP_JOBS) $(SWEEP_ARGS) $$files \
+			|| { printf 'check-alloc-sweep: FAILED %s\n' "$$n" >&2; exit 1; }; \
 	done
 
 fuzz-clean: ## Remove the fuzz build (keeps the corpus)

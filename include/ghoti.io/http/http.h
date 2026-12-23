@@ -37,6 +37,7 @@
 #include <ghoti.io/http/libver.h>
 #include <ghoti.io/http/macros.h>
 #include <ghoti.io/http/parser.h>
+#include <ghoti.io/http/rate.h>
 #include <ghoti.io/http/request.h>
 #include <ghoti.io/http/response.h>
 #include <ghoti.io/http/rules.h>
@@ -46,5 +47,6 @@
 #include <ghoti.io/http/ws_frame.h>
 #include <ghoti.io/http/ws_h2.h>
 #include <ghoti.io/http/ws_handshake.h>
+#include <ghoti.io/http/ws_session.h>
 
 #endif // GHOTI_IO_GHTTP_HTTP_H

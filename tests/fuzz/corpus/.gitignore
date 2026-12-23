@@ -11,3 +11,4 @@
 !ws-roundtrip/
 !ws-handshake/
 !ws-h2/
+!ws-session/
