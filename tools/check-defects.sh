@@ -1279,6 +1279,11 @@ plant ws-host-not-required src/http/ws_handshake.c testWs_handshake \
   '  if (!single_field(h, "host", &host, &host_len)) {' \
   '  if (!single_field(h, "host", &host, &host_len) && 0) {'
 
+plant ws-offer-repeated-subprotocol src/http/ws_handshake.c testWs_handshake \
+  'WsClientHandshake.OptionsThatCannotWorkAreInvalid @ ws-offer-repeated' \
+  '    for (size_t j = 0; j < i; j++) {' \
+  '    for (size_t j = i; j < i; j++) {'
+
 plant ws-duplicate-protocol-accepted src/http/ws_handshake.c testWs_handshake \
   'WsServerHandshake.ARepeatedOrMalformedSubprotocolListIsRefused' \
   '    if (o->lens[i] == n && memcmp(o->names[i], t, n) == 0) {' \

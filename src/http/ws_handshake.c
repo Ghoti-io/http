@@ -905,6 +905,12 @@ static GHTTP_Result client_create(bool h2, const GHTTP_Allocator * allocator,
     if (!p || !ghttp_is_token(p, strlen(p)) || strlen(p) > GHTTP_WS_MAX_SUBPROTOCOL) {
       return GHTTP_ERR_INVALID;
     }
+    // RFC 6455 section 4.1 item 10: all of them are unique.
+    for (size_t j = 0; j < i; j++) {
+      if (strcmp(options->subprotocols[j], p) == 0) {
+        return GHTTP_ERR_INVALID;
+      }
+    }
   }
   for (size_t i = 0; i < options->extension_count; i++) {
     const char * e = options->extensions[i];

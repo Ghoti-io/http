@@ -857,6 +857,12 @@ TEST(WsClientHandshake, OptionsThatCannotWorkAreInvalid) {
   const char * with_null[] = {nullptr};
   o.subprotocols = with_null;
   EXPECT_EQ(Client(o).rc, GHTTP_ERR_INVALID);
+  const char * repeated[] = {"a", "A", "b", "A"};
+  o.subprotocols = repeated;
+  o.subprotocol_count = 3;
+  EXPECT_EQ(Client(o).rc, GHTTP_OK);
+  o.subprotocol_count = 4;
+  EXPECT_EQ(Client(o).rc, GHTTP_ERR_INVALID) << "[check: ws-offer-repeated]";
   o = client_options();
   o.deflate.client_max_window_bits = 7;
   EXPECT_EQ(Client(o).rc, GHTTP_ERR_INVALID);
