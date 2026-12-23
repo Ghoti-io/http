@@ -1944,6 +1944,14 @@ plant h2-lowered-name-left src/http/h2msg.c testWiping \
   '    (void)gsec_wipe(stack, f->name_len);' \
   ''
 
+# The linker flag that binds functions at load: without it the first call after
+# a payload has been copied leaves the registers it was copied with. The gate
+# that reads the shared library for it, check-harden, has a control of its own.
+plant functions-bound-late Makefile testWiping \
+  'Wiping.AMaskedPayloadIsNotLeft @ wipe-unmask' \
+  'HARDEN_LDFLAGS := -Wl,-z,relro,-z,now' \
+  'HARDEN_LDFLAGS := -Wl,-z,norelro,-z,lazy'
+
 # One Huffman code changed in the generated HPACK tables, which a gate of their
 # own checks against the RFC, not a unit test.
 hpack_plant hpack-table-edit src/http/hpack_tables.c

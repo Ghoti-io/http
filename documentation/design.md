@@ -302,11 +302,13 @@ else once a call has returned.
   charge every message of every application for it.
 
 The test puts a secret through each codec on a stack of the test's own and then
-searches the whole process's memory for it. It found one more place, which is
-not the library's: with lazy binding, the first call of a function in another
-library has the dynamic linker save the vector registers on the stack, and what
-a copy had left in them with it. A program that binds everything at its start
-(`-z now`) has no such call; `allocator.h` says so.
+searches the whole process's memory for it. It found one more place: with lazy
+binding, the first call of a function in another library has the dynamic linker
+save the vector registers on the stack, and what a copy had left in them with
+it. So this library is linked `-z now`, as compress and security are, and
+`check-harden` reads the built library to see that it is. The flag is one
+object's: a program's own calls, and a library linked otherwise, are still bound
+late, and `allocator.h` says so.
 
 ## Reference containers
 

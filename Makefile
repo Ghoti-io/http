@@ -227,6 +227,16 @@ CXXFLAGS += -DGHTTP_STATIC
 endif
 LIB_CFLAGS := $(CFLAGS) -fvisibility=hidden -DGHTTP_BUILD $(EXTRA_CFLAGS)
 LDFLAGS := -L /usr/lib -lstdc++ -lm $(EXTRA_LDFLAGS)
+ifeq ($(OS_NAME), Linux)
+# Bind every function when the library is loaded, and make the table of them
+# read-only (full RELRO). Bound late, a function's first call has the dynamic
+# linker save the vector registers on the stack, with whatever a copy of
+# received octets left in them, where nothing overwrites it; and the table
+# stays writable for as long. These are options of the ELF linker, so Windows
+# and macOS have none of them. check-harden reads the library for them.
+HARDEN_LDFLAGS := -Wl,-z,relro,-z,now
+LDFLAGS += $(HARDEN_LDFLAGS)
+endif
 ifdef PREFIX
 # So that a library, a test or an example finds its Ghoti.io dependencies in the
 # prefix at run time without LD_LIBRARY_PATH.
@@ -335,7 +345,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-hpack-tables fuzz-replay check-defects-selftest check-defects check-oracle check-sanitizer-build check-lifetime-anchors check-gate-targets
+TEST_GATES ?= check-symbols check-aliasing check-harden check-hpack-tables fuzz-replay check-defects-selftest check-defects check-oracle check-sanitizer-build check-lifetime-anchors check-gate-targets
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -544,7 +554,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 ####################################################################
 
 # General commands
-.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-defects check-defects-selftest check-hpack-tables
+.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-aliasing check-harden check-defects check-defects-selftest check-hpack-tables
 # Release build commands
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch check-sanitizer-build
 # Debug build commands
@@ -734,6 +744,37 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 		printf '\033[0;31mcheck-aliasing: CFLAGS resolves to -Wstrict-aliasing=%s, and only level 1 reports the planted store - 0, 2 and 3 are all silent on it. The level is wrong; the flags are not missing. Note that 3 is also what -Wall implies, so it means either an explicit override later on the command line or ALIASING flags that stopped being passed, and this cannot tell which.\033[0m\n' "$$level" >&2; \
 	fi; \
 	exit 1
+# HARDEN_LDFLAGS, read back from the library: a flag lost from a variable, or
+# one the linker took and did nothing with, looks like one that worked. The
+# control is the same library linked without them, which has to be refused by
+# the same reading, so that this is known to be able to say no.
+HARDEN_CONTROL := $(BUILD_DIR)/harden/control.so
+check-harden: ## Fail if the library does not bind its functions when it is loaded
+check-harden: $(APP_DIR)/$(TARGET)
+ifeq ($(OS_NAME), Linux)
+	@command -v readelf >/dev/null 2>&1 || { printf 'check-harden: readelf is required\n' >&2; exit 1; }
+	@mkdir -p $(dir $(HARDEN_CONTROL))
+	@$(CXX) $(CXXFLAGS) -shared -o $(HARDEN_CONTROL) $(LIBOBJECTS) \
+		$(filter-out $(HARDEN_LDFLAGS),$(LDFLAGS)) -Wl,-z,norelro,-z,lazy $(DEP_LIBS)
+	@hardened() { \
+		dynamic=$$(readelf -dW "$$1") && segments=$$(readelf -lW "$$1") || return 2; \
+		case $$dynamic in *BIND_NOW*) ;; *) return 1 ;; esac; \
+		case $$segments in *GNU_RELRO*) ;; *) return 1 ;; esac; \
+	}; \
+	hardened $(HARDEN_CONTROL); \
+	if [ $$? -ne 1 ]; then \
+		printf '\033[0;31mcheck-harden: a library linked without the flags was not refused, so this certifies nothing\033[0m\n' >&2; \
+		exit 1; \
+	fi; \
+	if ! hardened $(APP_DIR)/$(TARGET); then \
+		printf '\033[0;31mcheck-harden: %s is not linked with full RELRO (-z relro, -z now)\033[0m\n' '$(TARGET)' >&2; \
+		exit 1; \
+	fi
+	@printf 'check-harden: the library is linked with full RELRO, and one without it is refused\n'
+else
+	@printf 'check-harden: not looked at (it reads ELF; this is $(OS_NAME))\n'
+endif
+
 check-symbols: ## Fail if any exported symbol lacks the version namespace
 check-symbols: $(APP_DIR)/$(TARGET)
 ifeq ($(OS_NAME), Linux)

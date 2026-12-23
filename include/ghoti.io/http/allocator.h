@@ -42,10 +42,13 @@
  * is reused (a buffer, a decoder's scratch, a dynamic table) is not cleared in
  * between, and reaches the allocator when it grows, is trimmed, or its object
  * is destroyed. Processor registers are outside this, and so is what the
- * system saves of them: at a signal, at a context switch, or in the dynamic
- * linker, which saves the vector registers on the stack the first time a
- * function of another library is called (not when the program binds them all
- * at its start: `-z now`, or `LD_BIND_NOW`). So is every copy the caller makes.
+ * system saves of them at a signal or a context switch. So is every copy the
+ * caller makes, and one place the caller's code can leave some of what it
+ * copied: a program or a library that binds functions late has the dynamic
+ * linker save the vector registers on the stack at a function's first call.
+ * This library binds its own when it is loaded (`-z now`), which says nothing
+ * of the program's calls or of a library linked otherwise; `LD_BIND_NOW` in the
+ * environment covers all of them.
  */
 
 #ifndef GHOTI_IO_GHTTP_ALLOCATOR_H

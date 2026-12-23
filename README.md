@@ -217,7 +217,9 @@ make -C libs/http test PREFIX="$PWD/.local"
 ```
 
 `make test` runs the unit tests and the gates: `check-symbols` (every exported
-symbol carries the version namespace), `check-aliasing`,
+symbol carries the version namespace), `check-aliasing`, `check-harden` (the
+library binds its functions when it is loaded, and its table of them is
+read-only from then on),
 `check-hpack-tables` (the generated HPACK tables are what RFC 7541 says),
 `fuzz-replay` (every fuzz harness built with the ordinary compiler and fed its
 committed corpus once, so the harnesses' invariants run on every commit),

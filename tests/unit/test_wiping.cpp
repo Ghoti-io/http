@@ -285,28 +285,17 @@ bool run_on(void * stack, size_t size, const Work & work) {
  * Do @p work on a thread and say where the @p n octets at @p masked are left
  * when it has ended. The stack is this function's, so it is still there to
  * be searched, and no later call has written over it.
- *
- * It is done twice, and the second is judged. The first call of a function in
- * another library goes through the dynamic linker, which saves the vector
- * registers on the stack while it looks the function up; what a copy left in
- * them is then on the stack, once in the life of the process, and no library
- * can overwrite it. The first time binds the functions.
  */
 std::string left_by(const Work & work, const uint8_t * masked, size_t n) {
   constexpr size_t kStack = size_t{1} << 23;
-  std::string found;
-  for (int time = 0; time < 2; time++) {
-    void * stack = mmap(nullptr, kStack, PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stack == MAP_FAILED) {
-      return "no stack";
-    }
-    found = run_on(stack, kStack, work) ? "" : "no thread";
-    if (time == 1 && found.empty()) {
-      found = search(masked, n);
-    }
-    munmap(stack, kStack);
+  void * stack = mmap(nullptr, kStack, PROT_READ | PROT_WRITE,
+      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (stack == MAP_FAILED) {
+    return "no stack";
   }
+  const std::string found =
+      run_on(stack, kStack, work) ? search(masked, n) : "no thread";
+  munmap(stack, kStack);
   return found;
 }
 std::string left_by(const Work & work, const Secret & s) {
@@ -416,7 +405,6 @@ TEST_F(Wiping, TheSearchFindsWhatIsLeftOnTheStackAndTheHeap) {
 #endif
   uint8_t * kept = nullptr;
   EXPECT_NE(left_by([&] {
-    std::free(kept);
     kept = static_cast<uint8_t *>(std::malloc(kSecret));
     for (size_t i = 0; i < kSecret; i++) {
       kept[i] = s.masked[i] ^ kMask;
