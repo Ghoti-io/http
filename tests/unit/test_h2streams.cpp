@@ -23,6 +23,7 @@
 #include "test_helpers.h"
 #include "h2_helpers.h"
 #include "failing_allocator.h"
+#include "tracking_allocator.h"
 #include "../../src/http/h2_internal.h"
 
 using namespace ghttptest;
@@ -621,6 +622,115 @@ TEST(H2StreamCost, AFrameCostsNoMoreForTheOtherStreamsThereAre) {
   Costs many = costs_with(512 * 64);
   EXPECT_LT(many.churn, few.churn * 8) << "[check: h2 stream opened]";
   EXPECT_LT(many.late, few.late * 8) << "[check: h2 frame on a closed stream]";
+}
+
+namespace {
+
+/** Feeds whole frames and drops the events, so that only the frames cost. */
+GHTTP_Result feed_quietly(GHTTP_H2Conn * c, const std::string & bytes) {
+  size_t off = 0;
+  GHTTP_H2Event ev;
+  do {
+    size_t used = 0;
+    GHTTP_Result r = ghttp_h2_conn_feed(c, bytes.data() + off, bytes.size() - off, &used, &ev);
+    if (r != GHTTP_OK) return r;
+    off += used;
+  } while (ev.type != GHTTP_H2_EVENT_NEED_MORE);
+  size_t queued = 0;
+  (void)ghttp_h2_conn_output(c, &queued);
+  ghttp_h2_conn_output_consume(c, queued);
+  return GHTTP_OK;
+}
+
+/** One SETTINGS frame that raises SETTINGS_INITIAL_WINDOW_SIZE @p times times. */
+std::string raises_the_window(uint32_t times) {
+  std::string payload;
+  for (uint32_t i = 0; i < times; i++) {
+    payload += {0, GHTTP_H2_SETTINGS_INITIAL_WINDOW_SIZE};
+    payload += u32(100 + i);
+  }
+  return settings({{GHTTP_H2_SETTINGS_INITIAL_WINDOW_SIZE, 1}})
+      + frame(GHTTP_H2_SETTINGS, 0, 0, payload);
+}
+
+/** The cost of a GOAWAY that repeats the one before it, at a client that
+ *  remembers @p streams streams the first one ended. */
+double repeated_goaway_with(uint32_t streams) {
+  GHTTP_H2Limits lim = stream_limits(streams, streams);
+  Side s(GHTTP_H2_CLIENT, &lim);
+  s.feed(settings({}) + settings_ack());
+  for (uint32_t i = 0; i < streams; i++) {
+    uint32_t id = 0;
+    EXPECT_EQ(ask(s.c, true, &id), GHTTP_OK);
+    s.drain();
+  }
+  EXPECT_EQ(feed_quietly(s.c, goaway(0, GHTTP_H2_NO_ERROR)), GHTTP_OK);
+  expect_open(s.c, 0);
+  std::string again;
+  for (int i = 0; i < 2000; i++) again += goaway(0, GHTTP_H2_NO_ERROR);
+  return least([&]() { EXPECT_EQ(feed_quietly(s.c, again), GHTTP_OK); });
+}
+
+} // namespace
+
+// A frame of the default largest size has room for the setting 2,730 times,
+// and the open streams are read once for all of them.
+TEST(H2StreamCost, ASettingNamedAgainInAFrameDoesNotReadTheStreamsAgain) {
+  constexpr uint32_t kStreams = 32768;
+  GHTTP_H2Limits lim = stream_limits(kStreams, 0);
+  Side s(GHTTP_H2_SERVER, &lim);
+  Block blk;
+  s.feed(client_open() + settings_ack());
+  s.feed(headers(1, blk(request_list("POST")), END_HEADERS));
+  const std::string again = blk(request_list("POST"));
+  for (uint32_t i = 1; i < kStreams; i++) s.feed(headers(2 * i + 1, again, END_HEADERS));
+  expect_open(s.c, kStreams);
+  auto cost = [&](uint32_t times) {
+    const std::string bytes = raises_the_window(times);
+    return least([&]() {
+      for (int i = 0; i < 10; i++) EXPECT_EQ(feed_quietly(s.c, bytes), GHTTP_OK);
+    });
+  };
+  const double once = cost(1);
+  const double often = cost(2730);
+  EXPECT_LT(often, once * 100) << "[check: h2 setting named again]";
+}
+
+TEST(H2StreamCost, ARepeatedGoawayDoesNotReadTheStreamsTheFirstOneEnded) {
+  EXPECT_LT(repeated_goaway_with(512 * 64), repeated_goaway_with(512) * 8)
+      << "[check: h2 goaway repeated]";
+}
+
+// Every identifier used is kept until enough of them can be dropped together,
+// so what a connection holds is set by the streams that are open and
+// remembered, not by how many it has had.
+TEST(H2StreamCost, WhatAConnectionHoldsDoesNotGrowWithTheStreamsItHasHad) {
+  for (uint32_t remembered : {0u, 100u}) {
+    TrackingAllocator memory;
+    GHTTP_H2Limits lim = stream_limits(10, remembered);
+    Side s(GHTTP_H2_SERVER, &lim, memory.get());
+    Block blk;
+    s.feed(client_open() + settings_ack());
+    s.feed(headers(1, blk(request_list("GET")), END_HEADERS | END_STREAM)
+        + rst(1, GHTTP_H2_CANCEL));
+    const std::string again = blk(request_list("GET"));
+    uint32_t next = 3;
+    auto open_and_reset = [&](int streams) {
+      for (int done = 0; done < streams; done += 100) {
+        std::string bytes;
+        for (int i = 0; i < 100; i++, next += 2) {
+          bytes += headers(next, again, END_HEADERS | END_STREAM) + rst(next, GHTTP_H2_CANCEL);
+        }
+        EXPECT_EQ(feed_quietly(s.c, bytes), GHTTP_OK);
+      }
+    };
+    open_and_reset(1000);
+    const size_t early = memory.live_bytes();
+    open_and_reset(100000);
+    EXPECT_LE(memory.live_bytes(), early + 4096)
+        << remembered << " remembered [check: h2 identifiers kept]";
+    expect_open(s.c, 0);
+  }
 }
 
 int main(int argc, char ** argv) {

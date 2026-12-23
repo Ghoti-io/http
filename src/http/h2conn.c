@@ -1163,10 +1163,12 @@ static GHTTP_Result complete_block(GHTTP_H2Conn * c) {
 
   Stream * s = stream_find(c, id);
   if (!s) {
-    // Cannot happen: ghttp_h2_conn_reset_stream() turns a block in progress
-    // for its stream into KIND_DISCARD, and nothing else removes a stream
-    // between a HEADERS frame and its last CONTINUATION.
-    return GHTTP_ERR_INTERNAL;
+    // It closed while the block was arriving: the peer had ended the stream
+    // before it began the block, and the application has ended it since. (A
+    // reset by the application makes the block KIND_DISCARD instead.) So the
+    // block is for a closed stream, as in start_block() (section 5.1).
+    return conn_fail(c, GHTTP_H2_STREAM_CLOSED, "HEADERS on a closed stream",
+        GHTTP_ERR_CORRUPT);
   }
   if (s->remote_ended) {
     return stream_error(c, id, GHTTP_H2_STREAM_CLOSED, HOW_SENT_RST);
@@ -1403,7 +1405,9 @@ static GHTTP_Result on_settings(GHTTP_H2Conn * c, const GHTTP_H2Frame * f) {
       c->recv_initial = c->local.initial_window_size;
       if (ghttp_hpack_decoder_set_max_table_size(
               c->dec, c->local.header_table_size) != GHTTP_OK) {
-        return GHTTP_ERR_INTERNAL;
+        // The decoder was made with this limit, so it does not refuse it.
+        return conn_fail(c, GHTTP_H2_INTERNAL_ERROR,
+            "the header table's size was refused", GHTTP_ERR_INTERNAL);
       }
       c->ev.type = GHTTP_H2_EVENT_SETTINGS_ACK;
     }

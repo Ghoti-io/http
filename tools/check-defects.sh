@@ -826,7 +826,31 @@ plant h2-largest-window-kept-from-an-earlier-frame src/http/h2conn.c testH2strea
   '  c->send_top_known = false;' \
   '  (void)0;'
 
+# A block for a stream that the application ended while the block was arriving:
+# an error that the connection does not record leaves it going, with no GOAWAY.
+plant h2-block-for-an-ended-stream-unrecorded src/http/h2conn.c testH2conn \
+  'H2Streams.ABlockWhoseStreamAServerEndsBeforeItsLastFrameIsForAClosedStream_Section5_1 @ h2 block for a stream a server ended' \
+  '    return conn_fail(c, GHTTP_H2_STREAM_CLOSED, "HEADERS on a closed stream",
+        GHTTP_ERR_CORRUPT);' \
+  '    return GHTTP_ERR_INTERNAL;'
+
+plant h2-identifiers-never-swept src/http/h2conn.c testH2streams \
+  'H2StreamCost.WhatAConnectionHoldsDoesNotGrowWithTheStreamsItHasHad @ h2 identifiers kept' \
+  '  if (c->n_forgotten > c->cap_known / 4) {' \
+  '  if (false && c->n_forgotten > c->cap_known / 4) {'
+
 # What a frame costs: a walk over the open streams, and one over the closed.
+plant h2-streams-read-for-each-setting src/http/h2conn.c testH2streams \
+  'H2StreamCost.ASettingNamedAgainInAFrameDoesNotReadTheStreamsAgain @ h2 setting named again' \
+  '    c->send_top_known = true;' \
+  '    c->send_top_known = false;'
+
+plant h2-repeated-goaway-reads-the-ended-streams src/http/h2conn.c testH2streams \
+  'H2StreamCost.ARepeatedGoawayDoesNotReadTheStreamsTheFirstOneEnded @ h2 goaway repeated' \
+  '  size_t end = c->goaway_received
+      ? known_index(c, c->goaway_received_last + 1u) : c->n_known;' \
+  '  size_t end = c->n_known;'
+
 plant h2-open-walks-the-streams src/http/h2conn.c testH2streams \
   'H2StreamCost.AFrameCostsNoMoreForTheOtherStreamsThereAre @ h2 stream opened' \
   '    if (c->nstreams >= c->limits.max_concurrent_streams' \

@@ -584,6 +584,71 @@ TEST(H2Streams, DataOnAClosedStreamIsAConnectionError_Section5_1) {
   EXPECT_EQ(goaway_code(o.wrote()), static_cast<int>(GHTTP_H2_STREAM_CLOSED));
 }
 
+/** The connection has failed with STREAM_CLOSED: one GOAWAY says so, and every
+ *  later call gives the same error and writes nothing. */
+void expect_stream_closed_for_good(Side & s, const std::vector<OutFrame> & wrote) {
+  EXPECT_EQ(goaway_code(wrote), static_cast<int>(GHTTP_H2_STREAM_CLOSED));
+  s.mark();
+  for (int i = 0; i < 2; i++) {
+    const std::string more = ping();
+    size_t used = 99;
+    GHTTP_H2Event ev;
+    EXPECT_EQ(ghttp_h2_conn_feed(s.c, more.data(), more.size(), &used, &ev),
+        GHTTP_ERR_CORRUPT);
+    uint32_t code = 0;
+    const char * why = nullptr;
+    EXPECT_EQ(ghttp_h2_conn_error(s.c, &code, &why), GHTTP_ERR_CORRUPT);
+    EXPECT_EQ(code, GHTTP_H2_STREAM_CLOSED);
+    EXPECT_NE(std::string(why), "");
+  }
+  EXPECT_TRUE(s.frames_since_mark().empty());
+}
+
+// The peer has ended the stream and begins another block for it; before the
+// block's last CONTINUATION the application ends the stream too, so the block
+// that then ends is for a stream that is closed.
+TEST(H2Streams, ABlockWhoseStreamAServerEndsBeforeItsLastFrameIsForAClosedStream_Section5_1) {
+  OpenServer o;
+  o.request(1);  // a GET, which ends the client's side
+  const std::string block = o.blk({{"x", "1"}});
+  EXPECT_EQ(o.feed(headers(1, block.substr(0, 1), END_STREAM)), Events{});
+  GHTTP_Response * r;
+  ASSERT_EQ(ghttp_response_create(nullptr, &r), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_send_response(o.s.c, 1, r, 1), GHTTP_OK);
+  ghttp_response_destroy(r);
+  EXPECT_FALSE(ghttp_h2_conn_stream_is_active(o.s.c, 1));
+  (void)o.wrote();
+  EXPECT_EQ(o.feed(continuation(1, block.substr(1))),
+      (Events{"ERROR CORRUPT STREAM_CLOSED"})) << "[check: h2 block for a stream a server ended]";
+  expect_stream_closed_for_good(o.s, o.wrote());
+}
+
+TEST(H2Streams, ABlockWhoseStreamAClientEndsBeforeItsLastFrameIsForAClosedStream_Section5_1) {
+  Side s(GHTTP_H2_CLIENT);
+  Block blk;
+  s.feed(settings({}) + settings_ack());
+  GHTTP_Request * q;
+  ASSERT_EQ(ghttp_request_create(nullptr, &q), GHTTP_OK);
+  ASSERT_EQ(ghttp_request_set_method(q, "POST"), GHTTP_OK);
+  ASSERT_EQ(ghttp_request_set_target(q, "/"), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(ghttp_request_headers(q), "Host", "example.com"), GHTTP_OK);
+  uint32_t id = 0;
+  ASSERT_EQ(ghttp_h2_conn_send_request(s.c, q, "https", 0, &id), GHTTP_OK);
+  ghttp_request_destroy(q);
+  s.feed(headers(id, blk(response_list()), END_HEADERS | END_STREAM));
+  ASSERT_EQ(s.result, GHTTP_OK);
+  const std::string block = blk({{"x", "1"}});
+  s.feed(headers(id, block.substr(0, 1), END_STREAM));
+  (void)s.take_events();
+  size_t accepted = 0;
+  ASSERT_EQ(ghttp_h2_conn_send_data(s.c, id, "x", 1, 1, &accepted), GHTTP_OK);
+  EXPECT_FALSE(ghttp_h2_conn_stream_is_active(s.c, id));
+  s.mark();
+  s.feed(continuation(id, block.substr(1)));
+  EXPECT_EQ(s.take_events(), (Events{"ERROR CORRUPT STREAM_CLOSED"}));
+  expect_stream_closed_for_good(s, s.frames_since_mark());
+}
+
 TEST(H2Streams, WindowUpdateRstAndPriorityOnAClosedStreamAreIgnored_Section5_1) {
   OpenServer o;
   o.request(1);
