@@ -157,6 +157,7 @@ only the header you need.
 | Look at or build a request | [`request.h`](include/ghoti.io/http/request.h) | `ghttp_request_create()`, `ghttp_request_target_split()` |
 | Look at or build a response | [`response.h`](include/ghoti.io/http/response.h) | `ghttp_response_create()`, `ghttp_response_set_status()` |
 | Find or add a header | [`headers.h`](include/ghoti.io/http/headers.h) | `ghttp_headers_find()`, `ghttp_headers_add()` |
+| Check a field or a length before I send it | [`rules.h`](include/ghoti.io/http/rules.h) | `ghttp_field_is_sendable()`, `ghttp_sent_length_start()` |
 | Change how much a peer may send | [`core.h`](include/ghoti.io/http/core.h) | `ghttp_limits_default()` |
 
 **HTTP/2**

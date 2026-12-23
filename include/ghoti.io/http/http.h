@@ -39,6 +39,7 @@
 #include <ghoti.io/http/parser.h>
 #include <ghoti.io/http/request.h>
 #include <ghoti.io/http/response.h>
+#include <ghoti.io/http/rules.h>
 #include <ghoti.io/http/writer.h>
 #include <ghoti.io/http/ws_conn.h>
 #include <ghoti.io/http/ws_deflate.h>

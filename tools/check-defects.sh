@@ -2009,6 +2009,84 @@ plant functions-bound-late Makefile testWiping \
 # own checks against the RFC, not a unit test.
 hpack_plant hpack-table-edit src/http/hpack_tables.c
 
+# ---- The rules for sending -------------------------------------------------------
+
+plant rules-value-unchecked src/http/rules.c testRules \
+  'RulesField.NoneCanSplitTheHead @ rules-field-value' \
+  '  return ghttp_is_token(name, name_len) && ghttp_is_field_text(value, value_len);' \
+  '  return ghttp_is_token(name, name_len);'
+
+plant rules-name-unchecked src/http/rules.c testRules \
+  'RulesField.NoneCanSplitTheHead @ rules-field-name' \
+  '  return ghttp_is_token(name, name_len) && ghttp_is_field_text(value, value_len);' \
+  '  return name_len != 0 && ghttp_is_field_text(value, value_len);'
+
+# Content-Type let into a trailer section.
+plant rules-trailer-content-type src/http/rules.c testRules \
+  'RulesField.WhatHasToBeKnownFirstIsNoTrailer @ rules-trailer' \
+  '      "content-type", "content-encoding",' \
+  '      "content-encoding",'
+
+# The framing of the message, given again after it.
+plant rules-trailer-framing src/http/rules.c testRules \
+  'RulesField.WhatHasToBeKnownFirstIsNoTrailer @ rules-trailer' \
+  '      "content-length", "transfer-encoding", "te",' \
+  '      "te",'
+
+# The policy allowed in a trailer section.
+plant rules-trailer-hsts src/http/rules.c testRules \
+  'RulesField.WhatHasToBeKnownFirstIsNoTrailer @ rules-trailer' \
+  '      "strict-transport-security",' \
+  '      "x-never-sent",'
+
+# A 204 framed as content, so Content-Length goes on it.
+plant rules-content-on-204 src/http/rules.c testRules \
+  'RulesContent.HeadOneXxTwoOhFourAndThreeOhFourHaveNone @ rules-content-status' \
+  '  if (status < 200 || status == 204 || status == 304 || head) {' \
+  '  if (status < 200 || status == 304 || head) {'
+
+plant rules-content-to-head src/http/rules.c testRules \
+  'RulesContent.HeadOneXxTwoOhFourAndThreeOhFourHaveNone @ rules-content-head' \
+  '  if (status < 200 || status == 204 || status == 304 || head) {' \
+  '  if (status < 200 || status == 204 || status == 304 || (head && status > 599)) {'
+
+# A 2xx to CONNECT framed as content, so it gets Transfer-Encoding.
+plant rules-tunnel-framed src/http/rules.c testRules \
+  'RulesContent.ATwoXxToConnectIsATunnelAndOnlyThat @ rules-content-tunnel' \
+  '  } else if (status < 300 && connect) {' \
+  '  } else if (status < 200 && connect) {'
+
+plant rules-length-short src/http/rules.c testRules \
+  'RulesLength.FramedContentMustMeetItsDeclaredLengthExactly @ rules-length-short' \
+  '      && count->sent != count->length) {' \
+  '      && count->sent > count->length) {'
+
+plant rules-length-long src/http/rules.c testRules \
+  'RulesLength.FramedContentMustMeetItsDeclaredLengthExactly @ rules-length-long' \
+  '  const uint64_t most = count->declared ? count->length : UINT64_MAX;' \
+  '  const uint64_t most = UINT64_MAX;'
+
+plant rules-length-wraps src/http/rules.c testRules \
+  'RulesLength.UndeclaredFramedContentHasNoBound @ rules-length-wrap' \
+  '  if ((uint64_t)n > most - count->sent) {' \
+  '  if (count->declared && (uint64_t)n > most - count->sent) {'
+
+# The length of a response to HEAD taken as content that is owed.
+plant rules-length-head-owed src/http/rules.c testRules \
+  'RulesLength.ADeclaredLengthWithNoContentIsNotAShortfall @ rules-length-none-end' \
+  '  if (count->rule == GHTTP_CONTENT_FRAMED && count->declared' \
+  '  if (count->rule != GHTTP_CONTENT_TUNNEL && count->declared'
+
+plant rules-length-head-content src/http/rules.c testRules \
+  'RulesLength.ADeclaredLengthWithNoContentIsNotAShortfall @ rules-length-none-add' \
+  '  if (count->rule == GHTTP_CONTENT_NONE) {' \
+  '  if (count->rule == GHTTP_CONTENT_NONE && !count->declared) {'
+
+plant rules-length-tunnel src/http/rules.c testRules \
+  'RulesLength.ATunnelDeclaresNoLength @ rules-length-tunnel' \
+  '      if (declared) {' \
+  '      if (declared && length == 0) {'
+
 # ---- Run what was queued above ---------------------------------------------------
 
 run_queued
