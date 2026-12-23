@@ -1130,14 +1130,9 @@ static GHTTP_Result client_finish(bool h2, const GHTTP_WsClientHandshake * hs,
   if (headers_size(h) > hs->limits.max_handshake_bytes) {
     return reject(result, "the handshake is larger than the limit");
   }
-  if (h2) {
-    // RFC 8441 section 5: there was no key, so there is no accept value to
-    // check, and one that is present is a server that answered the other
-    // carrier's handshake.
-    if (count_fields(h, "sec-websocket-accept") != 0) {
-      return reject(result, "Sec-WebSocket-Accept is not used over HTTP/2");
-    }
-  } else {
+  // RFC 8441 section 5: over HTTP/2 Sec-WebSocket-Accept is not processed. Some servers
+  // send one all the same.
+  if (!h2) {
     if (!ghttp_headers_list_has(h, "upgrade", "websocket")) {
       return reject(result, "no Upgrade: websocket");
     }

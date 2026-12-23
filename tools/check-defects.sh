@@ -1279,6 +1279,16 @@ plant ws-host-not-required src/http/ws_handshake.c testWs_handshake \
   '  if (!single_field(h, "host", &host, &host_len)) {' \
   '  if (!single_field(h, "host", &host, &host_len) && 0) {'
 
+plant ws-h2-accept-processed src/http/ws_handshake.c testWs_h2 \
+  'WsH2ClientHandshake.EachWayAResponseCanBeWrongIsRefused @ ws-h2-accept-ignored' \
+  '  // send one all the same.
+  if (!h2) {' \
+  '  // send one all the same.
+  if (h2 && count_fields(h, "sec-websocket-accept") != 0) {
+    return reject(result, "");
+  }
+  if (!h2) {'
+
 plant ws-offer-repeated-subprotocol src/http/ws_handshake.c testWs_handshake \
   'WsClientHandshake.OptionsThatCannotWorkAreInvalid @ ws-offer-repeated' \
   '    for (size_t j = 0; j < i; j++) {' \
@@ -1513,11 +1523,6 @@ plant h2-client-sends-protocol-before-the-setting src/http/h2conn.c testH2connec
   'H2ConnectClient.ARequestIsRefusedUntilTheServerHasEnabledIt' \
   '  if (ghttp_request_protocol(request) && c->peer.enable_connect_protocol != 1) {' \
   '  if (ghttp_request_protocol(request) && c->peer.enable_connect_protocol != 1 && 0) {'
-
-plant ws-h2-accept-value-accepted src/http/ws_handshake.c testWs_h2 \
-  'WsH2ClientHandshake.EachWayAResponseCanBeWrongIsRefused' \
-  '    if (count_fields(h, "sec-websocket-accept") != 0) {' \
-  '    if (count_fields(h, "sec-websocket-accept") != 0 && 0) {'
 
 plant ws-h2-status-101-accepted src/http/ws_handshake.c testWs_h2 \
   'WsH2ClientHandshake.EachWayAResponseCanBeWrongIsRefused' \

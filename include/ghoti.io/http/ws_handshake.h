@@ -423,8 +423,8 @@ GHTTP_API GHTTP_Result ghttp_ws_client_handshake_finish(
 
 /**
  * ghttp_ws_client_handshake_finish() for an Extended CONNECT: the status must
- * be 200, `Sec-WebSocket-Accept` must be absent, and the subprotocol and
- * extensions are checked as there. A @p handshake made by the HTTP/1.1
+ * be 200, `Sec-WebSocket-Accept` is ignored (RFC 8441 section 5), and the
+ * subprotocol and extensions are checked as there. A @p handshake made by the HTTP/1.1
  * function, or an HTTP/1.1 handshake finished here, is GHTTP_ERR_INVALID.
  */
 GHTTP_API GHTTP_Result ghttp_ws_client_handshake_finish_h2(

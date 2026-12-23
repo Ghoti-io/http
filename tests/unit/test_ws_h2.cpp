@@ -281,7 +281,6 @@ TEST(WsH2ClientHandshake, EachWayAResponseCanBeWrongIsRefused) {
     {"101", 101, {}},
     {"204", 204, {}},
     {"426", 426, {}},
-    {"an accept value", 200, {{"sec-websocket-accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="}}},
     {"a protocol not offered", 200, {{"sec-websocket-protocol", "other"}}},
     {"two protocols", 200, {{"sec-websocket-protocol", "chat, chat"}}},
     {"an extension not offered", 200, {{"sec-websocket-extensions", "permessage-deflate"}}},
@@ -296,6 +295,9 @@ TEST(WsH2ClientHandshake, EachWayAResponseCanBeWrongIsRefused) {
   }
   GHTTP_Response * ok = response(200);
   EXPECT_EQ(c.finish(ok).accepted, 1) << "no subprotocol is allowed";
+  // RFC 8441 section 5: it is not processed. HAProxy sends one.
+  ghttp_headers_add(ghttp_response_headers(ok), "sec-websocket-accept", "x");
+  EXPECT_EQ(c.finish(ok).accepted, 1) << "[check: ws-h2-accept-ignored]";
   ghttp_response_destroy(ok);
 }
 
