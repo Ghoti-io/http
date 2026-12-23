@@ -135,7 +135,10 @@ GHTTP_Result ghttp_target_classify(const char * method, const char * target,
  */
 GHTTP_Result ghttp_request_validate(const GHTTP_Request * request);
 
-/** The same for a response: status 100 to 999 and unambiguous framing. */
+/** Whether a response's status line is one: status 100 to 999, HTTP/1.0 or 1.1. */
+GHTTP_Result ghttp_response_validate_line(const GHTTP_Response * response);
+
+/** The same as for a request: a status line that is one, and unambiguous framing. */
 GHTTP_Result ghttp_response_validate(const GHTTP_Response * response);
 
 /** Trailers may not carry framing: no Content-Length, no Transfer-Encoding. */

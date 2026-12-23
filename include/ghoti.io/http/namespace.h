@@ -308,6 +308,7 @@
 #define ghttp_reserve GHOTIIO_HTTP(ghttp_reserve)
 #define ghttp_response_assign GHOTIIO_HTTP(ghttp_response_assign)
 #define ghttp_response_validate GHOTIIO_HTTP(ghttp_response_validate)
+#define ghttp_response_validate_line GHOTIIO_HTTP(ghttp_response_validate_line)
 #define ghttp_strndup GHOTIIO_HTTP(ghttp_strndup)
 #define ghttp_target_classify GHOTIIO_HTTP(ghttp_target_classify)
 #define ghttp_trailers_validate GHOTIIO_HTTP(ghttp_trailers_validate)

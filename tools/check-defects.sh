@@ -508,6 +508,11 @@ plant accept-cl-and-te src/http/util.c testParser_request \
     have_cl = false;
   }'
 
+plant tunnel-framing-judged src/http/parser.c testParser_response \
+  'ResponseUpgrade.WhatFramesABodyIsIgnoredWhereATunnelStarts_Rfc9112_6_1' \
+  '  if (!tunnel) {' \
+  '  if (status >= 0) {'
+
 plant ignore-header-count src/http/parser.c testLimits \
   'Limits.HeaderCountBoundsTheFieldsAndNotTheStartLine' \
   '      if (c->lines - start_lines > max_fields && c->lines > start_lines) {' \

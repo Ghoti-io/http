@@ -487,12 +487,18 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
   }
   collector_reset(c);
 
+  // RFC 9112 section 6.1 and RFC 9110 section 9.3.6: in what starts a tunnel these
+  // fields are to be ignored, so what is wrong with them is nothing to refuse.
+  int status = p->kind == GHTTP_PARSE_RESPONSE ? ghttp_response_status(p->response) : 0;
+  const bool tunnel = p->expect_connect && status >= 200 && status <= 299;
+
   // The one limit validation finds (ghttp_framing_from_headers) is a
   // Content-Length too large for 64 bits, and it is found only once every
   // other rule of the head has passed. Whether it is past the body cap
   // depends on whether the Content-Length frames a body, which only the
   // parser knows (a response to HEAD), so it is decided below.
   r = (p->kind == GHTTP_PARSE_REQUEST) ? ghttp_request_validate(p->request)
+      : tunnel                         ? ghttp_response_validate_line(p->response)
                                        : ghttp_response_validate(p->response);
   if (r != GHTTP_OK && r != GHTTP_ERR_LIMIT) {
     return r;
@@ -502,7 +508,9 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
       : ghttp_response_version(p->response);
   GHTTP_HeaderFraming hf = GHTTP_HF_NONE;
   uint64_t length = 0;
-  r = ghttp_framing_from_headers(headers, minor, &hf, &length);
+  if (!tunnel) {
+    r = ghttp_framing_from_headers(headers, minor, &hf, &length);
+  }
   bool length_overflow = r == GHTTP_ERR_LIMIT;
   if (r != GHTTP_OK && !length_overflow) {
     return r;
@@ -519,13 +527,12 @@ static GHTTP_Result finish_head(GHTTP_Parser * p) {
     }
   } else {
     // RFC 9112 section 6.3: these have no body whatever the headers say.
-    int status = ghttp_response_status(p->response);
     bodyless = p->expect_head || (status >= 100 && status <= 199)
         || status == 204 || status == 304;
     if (status == 101) {
       p->upgrade = GHTTP_UPGRADE_UPGRADE;
       p->tunnel_after = true;
-    } else if (p->expect_connect && status >= 200 && status <= 299) {
+    } else if (tunnel) {
       p->upgrade = GHTTP_UPGRADE_CONNECT;
       p->tunnel_after = true;
       bodyless = true;

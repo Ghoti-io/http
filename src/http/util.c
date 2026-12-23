@@ -461,7 +461,7 @@ GHTTP_Result ghttp_request_validate(const GHTTP_Request * request) {
   return ghttp_framing_from_headers(h, minor, &framing, &length);
 }
 
-GHTTP_Result ghttp_response_validate(const GHTTP_Response * response) {
+GHTTP_Result ghttp_response_validate_line(const GHTTP_Response * response) {
   int status = ghttp_response_status(response);
   if (status < 100 || status > 999) {
     return GHTTP_ERR_CORRUPT;
@@ -471,13 +471,18 @@ GHTTP_Result ghttp_response_validate(const GHTTP_Response * response) {
     return GHTTP_ERR_CORRUPT;
   }
   const char * reason = ghttp_response_reason(response);
-  if (!ghttp_is_field_text(reason, strlen(reason))) {
-    return GHTTP_ERR_CORRUPT;
+  return ghttp_is_field_text(reason, strlen(reason)) ? GHTTP_OK : GHTTP_ERR_CORRUPT;
+}
+
+GHTTP_Result ghttp_response_validate(const GHTTP_Response * response) {
+  GHTTP_Result r = ghttp_response_validate_line(response);
+  if (r != GHTTP_OK) {
+    return r;
   }
   GHTTP_HeaderFraming framing;
   uint64_t length;
-  return ghttp_framing_from_headers(
-      ghttp_response_headers_const(response), minor, &framing, &length);
+  return ghttp_framing_from_headers(ghttp_response_headers_const(response),
+      ghttp_response_version(response), &framing, &length);
 }
 
 GHTTP_Result ghttp_trailers_validate(const GHTTP_Headers * trailers) {

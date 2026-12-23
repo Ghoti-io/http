@@ -318,6 +318,26 @@ TEST(ResponseUpgrade, A2xxToConnectStartsATunnel) {
   ghttp_parser_destroy(p);
 }
 
+TEST(ResponseUpgrade, WhatFramesABodyIsIgnoredWhereATunnelStarts_Rfc9112_6_1) {
+  Options o = responses();
+  o.methods = {"CONNECT"};
+  for (const char * line : {"HTTP/1.1 200 OK\n", "HTTP/1.0 299 OK\n"}) {
+    for (const char * fields :
+        {"Content-Length: 9\nTransfer-Encoding: chunked\n", "Transfer-Encoding: gzip\n",
+            "Content-Length: 1\nContent-Length: 2\n", "Content-Length: x\n",
+            "Content-Length: 99999999999999999999\n"}) {
+      Outcome out = run(crlf(std::string(line) + fields + "\n"), o);
+      ASSERT_EQ(out.result, GHTTP_OK) << line << fields;
+      ASSERT_EQ(out.msgs.size(), 1u);
+      EXPECT_EQ(out.msgs[0].upgrade, GHTTP_UPGRADE_CONNECT);
+      EXPECT_EQ(out.msgs[0].framing, GHTTP_FRAMING_NONE);
+    }
+  }
+  // Where it is refused there is a body, and they say how long it is.
+  EXPECT_EQ(run(crlf("HTTP/1.1 403 No\nContent-Length: 1\nContent-Length: 2\n\n"), o).result,
+      GHTTP_ERR_CORRUPT);
+}
+
 TEST(ResponseUpgrade, AConnectFailureIsNotATunnelAndTheNextResponseIsOrdinary) {
   GHTTP_Parser * p = nullptr;
   ASSERT_EQ(ghttp_parser_create(GHTTP_PARSE_RESPONSE, nullptr, nullptr, &p),
