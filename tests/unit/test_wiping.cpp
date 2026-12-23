@@ -37,6 +37,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -326,6 +328,42 @@ std::string left_by(const Work & work, const Secret & s) {
   return left_by(work, s.masked, kSecret);
 }
 
+/** Octets that differ from each other in most of their bits. */
+constexpr uint8_t kEach[] = {0x5A, 0xC7, 0x39, 0xE4, 0x8B, 0x72, 0xAF, 0x1D};
+
+/**
+ * Where on the stack of a thread that did @p work(i) the octet kEach[i] is left,
+ * for every i. One octet is everywhere by chance; one that follows kEach is not.
+ * (The work is told i, because an argument is left on the stack too.)
+ */
+std::string follows(const std::function<void(size_t)> & work) {
+  constexpr size_t kStack = size_t{1} << 23;
+  void * stack = mmap(nullptr, kStack, PROT_READ | PROT_WRITE,
+      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (stack == MAP_FAILED) {
+    return "no stack";
+  }
+  const auto * at = static_cast<const uint8_t *>(stack);
+  std::vector<uint8_t> each(kStack, 1);
+  std::string found;
+  for (size_t k = 0; k < std::size(kEach); k++) {
+    g_set(stack, 0, kStack);
+    if (!run_on(stack, kStack, [&] { work(k); })) {
+      found = "no thread";
+    }
+    for (size_t i = 0; i < kStack; i++) {
+      each[i] &= at[i] == kEach[k];
+    }
+  }
+  for (size_t i = 0; i < kStack; i++) {
+    if (each[i] && found.size() < 1000) {
+      found += std::to_string(kStack - i) + " from the top; ";
+    }
+  }
+  munmap(stack, kStack);
+  return found;
+}
+
 // ---- The codecs ----------------------------------------------------------------
 
 /** A connection that masks with a key of zeros, so that what it masks is in the clear. */
@@ -595,6 +633,81 @@ TEST_F(Wiping, WhatWasInflatedIsNotLeftWhenTheDataIsCorrupt) {
     size_t delivered = 0;
     EXPECT_EQ(server.feed(wire, wire.size(), &delivered), GHTTP_ERR_CORRUPT);
   }, s), "") << "[check: wipe-inflate-corrupt]";
+}
+
+/** Bits as RFC 1951 section 3.1.1 packs them. */
+class Bits {
+public:
+  explicit Bits(Clear & to) : to_(to) {}
+  /** A Huffman code, first bit first. */
+  Bits & code(const char * bits) {
+    while (*bits) {
+      number(static_cast<unsigned>(*bits++ - '0'), 1);
+    }
+    return *this;
+  }
+  /** A number, lowest bit first. */
+  Bits & number(unsigned v, unsigned n) {
+    for (unsigned i = 0; i < n; i++) {
+      held_ |= (v >> i & 1u) << count_;
+      if (++count_ == 8) {
+        to_.octet(held_);
+        held_ = count_ = 0;
+      }
+    }
+    return *this;
+  }
+  bool at_an_octet() const { return count_ == 0; }
+
+private:
+  Clear & to_;
+  unsigned held_ = 0;
+  unsigned count_ = 0;
+};
+
+/**
+ * A compressed message that stops inside a block (RFC 1951 section 3.2.7) in
+ * which a zero bit is the octet @p v and four ones are another. The octets that
+ * RFC 7692 puts after it are read as more of the block, and so is what this
+ * library then feeds to see whether the block had ended: its first bit is one
+ * more @p v.
+ */
+void cut_off(uint8_t v, Clear & wire) {
+  Clear body;
+  Bits b(body);
+  b.number(0, 1).number(2, 2).number(0, 5).number(0, 5).number(14, 4);
+  // How long the codes for the lengths are, in the order 16, 17, 18, 0, 8, ...:
+  // one bit for a 0, three for 1 to 4.
+  for (unsigned n : {0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 3u, 0u, 3u, 0u,
+           3u, 0u, 3u}) {
+    b.number(n, 3);
+  }
+  static const char * const length[] = {"0", "100", "101", "110", "111"};
+  for (unsigned symbol = 0; symbol <= 256; symbol++) {
+    b.code(length[symbol == v ? 1
+            : symbol == 256   ? 2
+            : symbol == 1     ? 3
+            : symbol == 2 || symbol == 3 ? 4 : 0]);
+  }
+  b.code(length[1]);  // the one distance
+  do {
+    b.code("0");
+  } while (!b.at_an_octet());
+  wire.client_frame(0xC2, body);
+}
+
+TEST_F(Wiping, TheOctetThatShowsAMessageWasCutOffIsNotLeft) {
+  // Made here, so that making them leaves nothing on the thread's stack.
+  std::vector<std::unique_ptr<Clear>> wires;
+  for (uint8_t v : kEach) {
+    wires.push_back(std::make_unique<Clear>(512));
+    cut_off(v, *wires.back());
+  }
+  EXPECT_EQ(follows([&](size_t i) {
+    Ws server(GHTTP_WS_SERVER, true);
+    size_t delivered = 0;
+    EXPECT_EQ(server.feed(*wires[i], wires[i]->size(), &delivered), GHTTP_ERR_CORRUPT);
+  }), "") << "[check: wipe-inflate-probe]";
 }
 
 // ---- WebSocket, sent ---------------------------------------------------------------

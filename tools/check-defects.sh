@@ -1924,6 +1924,11 @@ plant ws-inflated-surplus-left src/http/ws_deflate.c testWiping \
   '#define PIECE_SURPLUS 64u' \
   '#define PIECE_SURPLUS 0u'
 
+plant ws-inflated-probe-left src/http/ws_deflate.c testWiping \
+  'Wiping.TheOctetThatShowsAMessageWasCutOffIsNotLeft @ wipe-inflate-probe' \
+  '    (void)gsec_wipe(room, sizeof(room));' \
+  ''
+
 plant ws-failed-call-believed src/http/ws_internal.h testWs_deflate \
   'WsDeflatePiece.AllOfWhatAFailedCallWasGivenIsOverwritten @ wipe-count-on-error' \
   '  size_t n = ok && room - used > surplus' \
