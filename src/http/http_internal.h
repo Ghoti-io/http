@@ -80,6 +80,11 @@ char * ghttp_strndup(const GHTTP_Allocator * allocator, const char * s, size_t n
 GHTTP_Result ghttp_headers_add_raw(GHTTP_Headers * headers, const char * name,
     size_t name_len, const char * value, size_t value_len);
 
+/** The same, marked as a secret or not. */
+GHTTP_Result ghttp_headers_add_raw_as(GHTTP_Headers * headers,
+    const char * name, size_t name_len, const char * value, size_t value_len,
+    bool sensitive);
+
 /** Replace the whole request line; unchanged on failure. */
 GHTTP_Result ghttp_request_assign(GHTTP_Request * request, const char * method,
     size_t method_len, const char * target, size_t target_len, int minor);

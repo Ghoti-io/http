@@ -789,6 +789,41 @@ GHTTP_Result ghttp_h2_conn_count_refusal' \
 
 GHTTP_Result ghttp_h2_conn_count_refusal'
 
+# The mark of a secret (RFC 7541 section 6.2.3), at each place that copies a field.
+plant hpack-mark-not-sent src/http/hpack.c testHpack \
+  'HpackEncoder.AMarkedFieldIsNeverIndexedAndArrivesMarked' \
+  'ghttp_headers_is_sensitive(headers, i) ? GHTTP_HPACK_INDEX_NEVER
+                                                 : GHTTP_HPACK_INDEX_SAFE' \
+  'GHTTP_HPACK_INDEX_SAFE'
+
+plant hpack-mark-not-read src/http/hpack.c testHpack \
+  'HpackEncoder.AMarkedFieldIsNeverIndexedAndArrivesMarked' \
+  'never = (b & 0x10) != 0;' \
+  'never = false;'
+
+plant h2-mark-lost-in-sending src/http/h2msg.c testH2conn \
+  'H2Fields.AMarkGoesWithTheFieldInEveryMessage' \
+  'list, name, f->name_len, f->value, f->value_len, sensitive);' \
+  'list, name, f->name_len, f->value, f->value_len, sensitive && name == NULL);'
+
+plant h2-mark-lost-in-receiving src/http/h2msg.c testH2conn \
+  'H2Fields.AMarkGoesWithTheFieldInEveryMessage' \
+  'f.value_len,
+        ghttp_headers_is_sensitive(list, i));' \
+  'f.value_len,
+        false);'
+
+plant h2-mark-lost-in-joining src/http/h2msg.c testH2conn \
+  'H2Fields.AMarkGoesWithTheFieldInEveryMessage' \
+  'sensitive = sensitive || ghttp_headers_is_sensitive(list, j);' \
+  'sensitive = false;'
+
+plant headers-mark-outlives-clear src/http/headers.c testHeaders \
+  'Headers.AMarkIsOneFieldsAndGoesWithIt' \
+  '  ref->sensitive = false;
+' \
+  ''
+
 plant hpack-list-limit-exclusive src/http/hpack.c testHpack \
   'HpackLimits.TheHeaderListSizeIsCappedInTheUnitsOfRfc9113Section6_5_2' \
   'cost > d->limits.max_header_list_bytes

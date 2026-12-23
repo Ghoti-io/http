@@ -748,6 +748,39 @@ TEST(HpackEncoder, CredentialFieldsAreNeverIndexed) {
   EXPECT_EQ(ghttp_hpack_encoder_table_count(e.e), 0u);
 }
 
+// Section 6.2.3: whoever sends it on uses the same representation.
+TEST(HpackEncoder, AMarkedFieldIsNeverIndexedAndArrivesMarked) {
+  GHTTP_Headers * h = nullptr;
+  GHTTP_Headers * back = nullptr;
+  GHTTP_Buffer * b = nullptr;
+  ASSERT_EQ(ghttp_headers_create(nullptr, &h), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_create(nullptr, &back), GHTTP_OK);
+  ASSERT_EQ(ghttp_buffer_create(nullptr, &b), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(h, "x-key", "open"), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(h, "x-key", "secret"), GHTTP_OK);
+  Enc e;
+  Dec d;
+  // The first time around it is indexed. Once marked, the entry is not used.
+  ASSERT_EQ(ghttp_hpack_encode(e.e, h, b), GHTTP_OK);
+  EXPECT_EQ(ghttp_hpack_encoder_table_count(e.e), 2u);
+  ASSERT_EQ(ghttp_headers_mark_sensitive(h, 1), GHTTP_OK);
+  ASSERT_EQ(ghttp_hpack_encode(e.e, h, b), GHTTP_OK);
+  EXPECT_EQ(ghttp_hpack_encoder_table_count(e.e), 2u);
+  ASSERT_EQ(ghttp_hpack_decode(
+                d.d, ghttp_buffer_data(b), ghttp_buffer_size(b), back),
+      GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_count(back), 4u);
+  const int marks[] = {0, 0, 0, 1};
+  for (size_t i = 0; i < 4; i++) {
+    EXPECT_EQ(ghttp_headers_is_sensitive(back, i), marks[i])
+        << i << " [check: hpack-mark]";
+  }
+  EXPECT_EQ(ghttp_hpack_decoder_table_count(d.d), 2u);
+  ghttp_buffer_destroy(b);
+  ghttp_headers_destroy(h);
+  ghttp_headers_destroy(back);
+}
+
 TEST(HpackEncoder, HuffmanAutoUsesItUnlessItIsLonger) {
   Enc e;
   // "~~~" is 3 x 13 bits = 5 octets Huffman-coded: longer than the 3 plain.

@@ -275,9 +275,10 @@ GHTTP_API GHTTP_Result ghttp_hpack_encode_field(GHTTP_HpackEncoder * encoder,
     GHTTP_Buffer * out);
 
 /**
- * Encode a whole header list with GHTTP_HPACK_INDEX_SAFE and
- * GHTTP_HPACK_HUFFMAN_AUTO. Appends to @p out; on failure @p out is restored
- * to its size on entry.
+ * Encode a whole header list with GHTTP_HPACK_INDEX_SAFE, or
+ * GHTTP_HPACK_INDEX_NEVER for a field marked with
+ * ghttp_headers_mark_sensitive(), and GHTTP_HPACK_HUFFMAN_AUTO. Appends to
+ * @p out; on failure @p out is restored to its size on entry.
  */
 GHTTP_API GHTTP_Result ghttp_hpack_encode(GHTTP_HpackEncoder * encoder,
     const GHTTP_Headers * headers, GHTTP_Buffer * out);

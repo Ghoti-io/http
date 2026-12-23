@@ -235,6 +235,76 @@ TEST(H2Preface, AFailedConnectionStaysFailedAndWritesNothingMore) {
   EXPECT_EQ(s.out, goaway);
 }
 
+// ---- Fields marked as secrets ----------------------------------------------
+
+// The mark goes from the message of one end to the message of the other, in a
+// request, a response and trailers, through the copies each makes.
+TEST(H2Fields, AMarkGoesWithTheFieldInEveryMessage) {
+  GHTTP_H2Conn * ends[2] = {nullptr, nullptr};
+  ASSERT_EQ(ghttp_h2_conn_create(nullptr, GHTTP_H2_CLIENT, nullptr, &ends[0]), GHTTP_OK);
+  ASSERT_EQ(ghttp_h2_conn_create(nullptr, GHTTP_H2_SERVER, nullptr, &ends[1]), GHTTP_OK);
+  std::string seen;
+  // Everything `from` has to say, to the other.
+  auto carry = [&](int from) {
+    size_t n = 0;
+    const uint8_t * p = ghttp_h2_conn_output(ends[from], &n);
+    const std::string all(reinterpret_cast<const char *>(p), n);
+    ghttp_h2_conn_output_consume(ends[from], n);
+    GHTTP_H2Conn * const to = ends[1 - from];
+    for (size_t at = 0;;) {
+      size_t used = 0;
+      GHTTP_H2Event ev;
+      ASSERT_EQ(ghttp_h2_conn_feed(to, all.data() + at, all.size() - at, &used, &ev),
+          GHTTP_OK);
+      at += used;
+      if (ev.type == GHTTP_H2_EVENT_NEED_MORE) {
+        break;
+      }
+      const GHTTP_Headers * h = nullptr;
+      if (ev.type == GHTTP_H2_EVENT_HEADERS) {
+        h = from == 0 ? ghttp_request_headers_const(ghttp_h2_conn_request(to))
+                      : ghttp_response_headers_const(ghttp_h2_conn_response(to));
+      } else if (ev.type == GHTTP_H2_EVENT_TRAILERS) {
+        h = ghttp_h2_conn_trailers(to);
+      }
+      GHTTP_Field f;
+      for (size_t i = 0; h && ghttp_headers_at(h, i, &f) == GHTTP_OK; i++) {
+        seen += std::string(f.name) + (ghttp_headers_is_sensitive(h, i) ? "! " : " ");
+      }
+    }
+  };
+  auto fill = [](GHTTP_Headers * h) {
+    ASSERT_EQ(ghttp_headers_add(h, "X-Open", "1"), GHTTP_OK);
+    ASSERT_EQ(ghttp_headers_add(h, "X-Key", "2"), GHTTP_OK);
+    ASSERT_EQ(ghttp_headers_mark_sensitive(h, 1), GHTTP_OK);
+  };
+  GHTTP_Request * q = nullptr;
+  ASSERT_EQ(ghttp_request_create(nullptr, &q), GHTTP_OK);
+  fill(ghttp_request_headers(q));
+  ASSERT_EQ(ghttp_headers_add(ghttp_request_headers(q), "Cookie", "a=1"), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(ghttp_request_headers(q), "Cookie", "b=2"), GHTTP_OK);
+  uint32_t id = 0;
+  ASSERT_EQ(ghttp_h2_conn_send_request(ends[0], q, "https", 1, &id), GHTTP_OK);
+  carry(0);
+  EXPECT_EQ(seen, "x-open x-key! cookie! ") << "[check: h2-mark-request]";
+  seen.clear();
+  GHTTP_Response * a = nullptr;
+  ASSERT_EQ(ghttp_response_create(nullptr, &a), GHTTP_OK);
+  fill(ghttp_response_headers(a));
+  ASSERT_EQ(ghttp_h2_conn_send_response(ends[1], id, a, 0), GHTTP_OK);
+  GHTTP_Headers * t = nullptr;
+  ASSERT_EQ(ghttp_headers_create(nullptr, &t), GHTTP_OK);
+  fill(t);
+  ASSERT_EQ(ghttp_h2_conn_send_trailers(ends[1], id, t), GHTTP_OK);
+  carry(1);
+  EXPECT_EQ(seen, "x-open x-key! x-open x-key! ") << "[check: h2-mark-answer]";
+  ghttp_headers_destroy(t);
+  ghttp_response_destroy(a);
+  ghttp_request_destroy(q);
+  ghttp_h2_conn_destroy(ends[0]);
+  ghttp_h2_conn_destroy(ends[1]);
+}
+
 // ---- Requests --------------------------------------------------------------
 
 TEST(H2Server, ARequestIsDecodedIntoTheSharedMessageTypes_Section8_3_1) {

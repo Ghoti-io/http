@@ -78,6 +78,23 @@ TEST(Headers, RefusesANameThatIsNotAToken) {
   }
 }
 
+TEST(Headers, AMarkIsOneFieldsAndGoesWithIt) {
+  Headers t;
+  ASSERT_EQ(ghttp_headers_add(t.h, "A", "1"), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(t.h, "B", "2"), GHTTP_OK);
+  EXPECT_EQ(ghttp_headers_mark_sensitive(t.h, 1), GHTTP_OK);
+  EXPECT_EQ(ghttp_headers_mark_sensitive(t.h, 2), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_headers_mark_sensitive(nullptr, 0), GHTTP_ERR_INVALID);
+  EXPECT_EQ(ghttp_headers_is_sensitive(t.h, 0), 0);
+  EXPECT_EQ(ghttp_headers_is_sensitive(t.h, 1), 1);
+  EXPECT_EQ(ghttp_headers_is_sensitive(t.h, 2), 0);
+  EXPECT_EQ(ghttp_headers_is_sensitive(nullptr, 0), 0);
+  ghttp_headers_clear(t.h);
+  ASSERT_EQ(ghttp_headers_add(t.h, "A", "1"), GHTTP_OK);
+  ASSERT_EQ(ghttp_headers_add(t.h, "B", "2"), GHTTP_OK);
+  EXPECT_EQ(ghttp_headers_is_sensitive(t.h, 1), 0);
+}
+
 TEST(Headers, RejectsNullArguments) {
   Headers t;
   EXPECT_EQ(ghttp_headers_add(nullptr, "A", "v"), GHTTP_ERR_INVALID);

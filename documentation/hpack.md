@@ -67,6 +67,10 @@ header list or the number of fields it does not (below).
   `authorization`, `proxy-authorization`, `cookie` or `set-cookie`: such
   fields are sent as never-indexed literals (section 7.1) so
   that an intermediary cannot learn them by guessing at a shared table.
+  `ghttp_hpack_encode()` sends a field marked with
+  `ghttp_headers_mark_sensitive()` the same way, for a secret under another
+  name. The decoder marks what it receives so, which keeps the representation
+  through an intermediary, as section 6.2.3 requires.
 - The peer's table size is honoured and capped at the encoder's own limit. A
   change is announced at the start of the next block: the smallest size
   reached, then the final one when they differ (section 4.2). A change back to

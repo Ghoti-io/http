@@ -384,6 +384,7 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
     const char * value;
     size_t vlen;
     bool add = false;
+    bool never = false;
     uint32_t v;
     size_t used;
     GHTTP_Result r;
@@ -421,6 +422,7 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
         add = true;
       } else {
         prefix = 4;  // without indexing (0000) or never indexed (0001)
+        never = (b & 0x10) != 0;
       }
       r = ghttp_int_decode(p, (size_t)(end - p), prefix, &v, &used);
       if (r != GHTTP_OK) {
@@ -470,7 +472,7 @@ static GHTTP_Result decode_block(GHTTP_HpackDecoder * d, const uint8_t * p,
       cookies += cookie ? 1u : 0u;
       count += cookie ? 0u : 1u;
       list_bytes += cost;
-      r = ghttp_headers_add_raw(out, name, nlen, value, vlen);
+      r = ghttp_headers_add_raw_as(out, name, nlen, value, vlen, never);
       if (r != GHTTP_OK) {
         return r;
       }
@@ -767,7 +769,9 @@ GHTTP_Result ghttp_hpack_encode(
     GHTTP_Result r = ghttp_headers_at(headers, i, &f);
     if (r == GHTTP_OK) {
       r = ghttp_hpack_encode_field(e, f.name, f.name_len, f.value, f.value_len,
-          GHTTP_HPACK_INDEX_SAFE, GHTTP_HPACK_HUFFMAN_AUTO, out);
+          ghttp_headers_is_sensitive(headers, i) ? GHTTP_HPACK_INDEX_NEVER
+                                                 : GHTTP_HPACK_INDEX_SAFE,
+          GHTTP_HPACK_HUFFMAN_AUTO, out);
     }
     if (r != GHTTP_OK) {
       ghttp_buffer_truncate(out, mark);

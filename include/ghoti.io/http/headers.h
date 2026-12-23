@@ -124,6 +124,35 @@ GHTTP_API GHTTP_Result ghttp_headers_at(
 GHTTP_API size_t ghttp_headers_find(
     const GHTTP_Headers * headers, const char * name, size_t from);
 
+/**
+ * @brief Mark the field at an index as a secret.
+ *
+ * HTTP/2 sends it as a literal that is never indexed (RFC 7541 section 6.2.3),
+ * so that it cannot be guessed at through the size of what is compressed
+ * (section 7.1). `authorization`, `proxy-authorization`, `cookie` and
+ * `set-cookie` are sent so without a mark. HTTP/1.1 compresses no fields and
+ * sends it as any other.
+ *
+ * A field that a peer sent never indexed arrives marked, as the RFC requires of
+ * an intermediary that sends it on.
+ *
+ * @param headers The list.
+ * @param index 0-based position. The field at it keeps its mark until the list
+ *   is cleared.
+ * @return GHTTP_OK, or GHTTP_ERR_INVALID for a NULL list or an index at or
+ *   beyond the count.
+ */
+GHTTP_API GHTTP_Result ghttp_headers_mark_sensitive(
+    GHTTP_Headers * headers, size_t index);
+
+/**
+ * @brief Whether the field at an index is marked as a secret.
+ *
+ * @return 1 or 0; 0 for a NULL list or an index at or beyond the count.
+ */
+GHTTP_API int ghttp_headers_is_sensitive(
+    const GHTTP_Headers * headers, size_t index);
+
 #ifdef __cplusplus
 }
 #endif

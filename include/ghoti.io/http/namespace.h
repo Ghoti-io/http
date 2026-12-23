@@ -196,6 +196,8 @@
 #define ghttp_headers_create GHOTIIO_HTTP(ghttp_headers_create)
 #define ghttp_headers_destroy GHOTIIO_HTTP(ghttp_headers_destroy)
 #define ghttp_headers_find GHOTIIO_HTTP(ghttp_headers_find)
+#define ghttp_headers_is_sensitive GHOTIIO_HTTP(ghttp_headers_is_sensitive)
+#define ghttp_headers_mark_sensitive GHOTIIO_HTTP(ghttp_headers_mark_sensitive)
 #define ghttp_field_is_sendable GHOTIIO_HTTP(ghttp_field_is_sendable)
 #define ghttp_field_may_be_trailer GHOTIIO_HTTP(ghttp_field_may_be_trailer)
 #define ghttp_response_content_rule GHOTIIO_HTTP(ghttp_response_content_rule)

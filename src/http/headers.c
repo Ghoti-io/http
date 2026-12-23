@@ -31,6 +31,7 @@
 #include <ghoti.io/http/headers.h>
 #include "http_internal.h"
 #include <ghoti.io/cutil/allocator.h>
+#include <stdbool.h>
 #include <string.h>
 
 typedef struct FieldRef {
@@ -38,6 +39,7 @@ typedef struct FieldRef {
   size_t name_len;
   size_t value_off;
   size_t value_len;
+  bool sensitive;
 } FieldRef;
 
 struct GHTTP_Headers {
@@ -116,6 +118,7 @@ GHTTP_Result ghttp_headers_add_raw(GHTTP_Headers * h, const char * name,
   h->blob[h->blob_len + name_len] = '\0';
   ref->value_off = h->blob_len + name_len + 1;
   ref->value_len = value_len;
+  ref->sensitive = false;
   memcpy(h->blob + ref->value_off, value, value_len);
   h->blob[ref->value_off + value_len] = '\0';
   h->blob_len += add;
@@ -186,4 +189,26 @@ size_t ghttp_headers_find(
     }
   }
   return GHTTP_HEADERS_NPOS;
+}
+
+GHTTP_Result ghttp_headers_mark_sensitive(
+    GHTTP_Headers * headers, size_t index) {
+  if (!headers || index >= headers->count) {
+    return GHTTP_ERR_INVALID;
+  }
+  headers->refs[index].sensitive = true;
+  return GHTTP_OK;
+}
+
+int ghttp_headers_is_sensitive(const GHTTP_Headers * headers, size_t index) {
+  return headers && index < headers->count && headers->refs[index].sensitive;
+}
+
+GHTTP_Result ghttp_headers_add_raw_as(GHTTP_Headers * h, const char * name,
+    size_t name_len, const char * value, size_t value_len, bool sensitive) {
+  GHTTP_Result r = ghttp_headers_add_raw(h, name, name_len, value, value_len);
+  if (r == GHTTP_OK) {
+    h->refs[h->count - 1].sensitive = sensitive;
+  }
+  return r;
 }

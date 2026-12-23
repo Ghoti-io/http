@@ -297,6 +297,7 @@ static GHTTP_Result copy_regular(const GHTTP_Allocator * alloc,
         return r;
       }
       bool first = true;
+      bool sensitive = false;
       for (size_t j = i; j < n && r == GHTTP_OK; j++) {
         GHTTP_Field g;
         ghttp_headers_at(list, j, &g);
@@ -307,12 +308,13 @@ static GHTTP_Result copy_regular(const GHTTP_Allocator * alloc,
           if (r == GHTTP_OK) {
             r = ghttp_buffer_append(tmp, g.value, g.value_len);
           }
+          sensitive = sensitive || ghttp_headers_is_sensitive(list, j);
           first = false;
         }
       }
       if (r == GHTTP_OK) {
-        r = ghttp_headers_add_raw(
-            out, "cookie", 6, ghttp_buffer_data(tmp), ghttp_buffer_size(tmp));
+        r = ghttp_headers_add_raw_as(out, "cookie", 6, ghttp_buffer_data(tmp),
+            ghttp_buffer_size(tmp), sensitive);
       }
       ghttp_buffer_destroy(tmp);
       if (r != GHTTP_OK) {
@@ -320,7 +322,8 @@ static GHTTP_Result copy_regular(const GHTTP_Allocator * alloc,
       }
       continue;
     }
-    r = ghttp_headers_add_raw(out, f.name, f.name_len, f.value, f.value_len);
+    r = ghttp_headers_add_raw_as(out, f.name, f.name_len, f.value, f.value_len,
+        ghttp_headers_is_sensitive(list, i));
     if (r != GHTTP_OK) {
       return r;
     }
@@ -531,10 +534,10 @@ bool ghttp_h2msg_status_has_no_content(int status) {
  * cannot carry: an empty name or one that is not a token (a pseudo-header name
  * included: those are added by the builders alone), a value with NUL, CR or LF
  * or with a space or tab at either end (section 8.2.1), and a
- * connection-specific field.
+ * connection-specific field. A mark as a secret goes with it.
  */
 static GHTTP_Result add_lowered(const GHTTP_Allocator * alloc,
-    GHTTP_Headers * list, const GHTTP_Field * f) {
+    GHTTP_Headers * list, const GHTTP_Field * f, bool sensitive) {
   if (f->name_len == 0 || !ghttp_is_token(f->name, f->name_len)
       || !value_ok(f->value, f->value_len)) {
     return GHTTP_ERR_INVALID;
@@ -559,8 +562,8 @@ static GHTTP_Result add_lowered(const GHTTP_Allocator * alloc,
     char c = f->name[i];
     name[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
   }
-  GHTTP_Result r =
-      ghttp_headers_add_raw(list, name, f->name_len, f->value, f->value_len);
+  GHTTP_Result r = ghttp_headers_add_raw_as(
+      list, name, f->name_len, f->value, f->value_len, sensitive);
   if (!heap) {
     (void)gsec_wipe(stack, f->name_len);
   }
@@ -769,7 +772,7 @@ GHTTP_Result ghttp_h2msg_build_request(const GHTTP_Allocator * alloc,
     if (i == host_idx) {
       continue;  // carried by :authority
     }
-    r = add_lowered(alloc, list, &f);
+    r = add_lowered(alloc, list, &f, ghttp_headers_is_sensitive(h, i));
   }
   return r;
 }
@@ -793,7 +796,7 @@ GHTTP_Result ghttp_h2msg_build_response(const GHTTP_Allocator * alloc,
   for (size_t i = 0; r == GHTTP_OK && i < n; i++) {
     GHTTP_Field f;
     ghttp_headers_at(h, i, &f);
-    r = add_lowered(alloc, list, &f);
+    r = add_lowered(alloc, list, &f, ghttp_headers_is_sensitive(h, i));
   }
   return r;
 }
@@ -811,7 +814,8 @@ GHTTP_Result ghttp_h2msg_build_trailers(const GHTTP_Allocator * alloc,
   for (size_t i = 0; i < n; i++) {
     GHTTP_Field f;
     ghttp_headers_at(trailers, i, &f);
-    GHTTP_Result r = add_lowered(alloc, list, &f);
+    GHTTP_Result r = add_lowered(
+        alloc, list, &f, ghttp_headers_is_sensitive(trailers, i));
     if (r != GHTTP_OK) {
       return r;
     }
