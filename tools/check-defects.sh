@@ -2700,6 +2700,21 @@ plant session-too-big-as-protocol src/http/ws_session.c testWs_session_ends \
   'code == GHTTP_WS_CLOSE_MESSAGE_TOO_BIG ' \
   '0 '
 
+plant session-frame-size-untold src/http/ws_conn.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-frame-too-big' \
+  'return fail_size(c, GHTTP_WS_SIZE_FRAME,' \
+  'return fail_size(c, GHTTP_WS_SIZE_NONE,'
+
+plant session-message-size-as-frame src/http/ws_session.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-too-big' \
+  'detail == GHTTP_WS_SIZE_FRAME && ws->frame_by_message' \
+  'detail == GHTTP_WS_SIZE_FRAME && 0'
+
+plant session-fragments-as-message src/http/ws_conn.c testWs_session_ends \
+  'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-fragments' \
+  'return fail_size(c, GHTTP_WS_SIZE_FRAGMENTS,' \
+  'return fail_size(c, GHTTP_WS_SIZE_MESSAGE,'
+
 plant session-too-many-as-protocol src/http/ws_session.c testWs_session_ends \
   'WsSessionReports.WhatThePeerDidWrongIsToldByItsKind @ report-too-many' \
   'code == GHTTP_WS_CLOSE_POLICY_VIOLATION ' \

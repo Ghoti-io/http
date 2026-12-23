@@ -91,7 +91,24 @@ TEST(WsSessionReports, WhatThePeerDidWrongIsToldByItsKind) {
     r.config.limits.max_message_bytes = 10;
     ASSERT_EQ(r.Make(), GHTTP_OK);
     r.Feed(binary("12345678901"));
-    EXPECT_EQ(r.reports, One(GHTTP_WS_REPORT_TOO_BIG)) << "[check: report-too-big]";
+    EXPECT_EQ(r.reports, One(GHTTP_WS_REPORT_TOO_BIG, GHTTP_WS_SIZE_MESSAGE))
+        << "[check: report-too-big]";
+  }
+  {
+    Rig r;
+    r.config.limits.max_frame_payload = 10;
+    ASSERT_EQ(r.Make(), GHTTP_OK);
+    r.Feed(binary("12345678901"));
+    EXPECT_EQ(r.reports, One(GHTTP_WS_REPORT_TOO_BIG, GHTTP_WS_SIZE_FRAME))
+        << "[check: report-frame-too-big]";
+  }
+  {
+    Rig r;
+    r.config.limits.max_fragments = 1;
+    ASSERT_EQ(r.Make(), GHTTP_OK);
+    r.Feed(frame(GHTTP_WS_OP_BINARY, "1", false) + frame(GHTTP_WS_OP_CONTINUATION, "2"));
+    EXPECT_EQ(r.reports, One(GHTTP_WS_REPORT_TOO_BIG, GHTTP_WS_SIZE_FRAGMENTS))
+        << "[check: report-fragments]";
   }
   {
     Rig r;

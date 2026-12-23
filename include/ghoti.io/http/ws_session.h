@@ -115,7 +115,7 @@ typedef enum GHTTP_WsSessionReport {
  * session.
  *
  * @param detail With ::GHTTP_WS_REPORT_STOPPED what ghttp_ws_session_shutdown() was
- *   given; else 0.
+ *   given; with ::GHTTP_WS_REPORT_TOO_BIG the ::GHTTP_WsSizeLimit; else 0.
  */
 typedef void (*GHTTP_WsSessionReportFn)(
     void * ctx, GHTTP_WsSessionReport what, int detail);

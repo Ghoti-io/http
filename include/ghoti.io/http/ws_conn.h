@@ -184,6 +184,15 @@ typedef enum GHTTP_WsState {
   GHTTP_WS_STATE_FAILED    ///< A connection error ended it; see ghttp_ws_conn_error().
 } GHTTP_WsState;
 
+/** Which of ::GHTTP_WsLimits was passed where a connection closed with 1009. */
+typedef enum GHTTP_WsSizeLimit {
+  GHTTP_WS_SIZE_NONE,      ///< None: it did not fail, or not for this.
+  GHTTP_WS_SIZE_FRAME,     ///< `max_frame_payload`.
+  GHTTP_WS_SIZE_MESSAGE,   ///< `max_message_bytes`.
+  GHTTP_WS_SIZE_FRAGMENTS, ///< `max_fragments`.
+  GHTTP_WS_SIZE_EXPANSION  ///< `max_expansion_ratio`.
+} GHTTP_WsSizeLimit;
+
 /** A WebSocket connection. Opaque. */
 typedef struct GHTTP_WsConn GHTTP_WsConn;
 
@@ -293,6 +302,9 @@ GHTTP_API GHTTP_Result ghttp_ws_conn_finish(const GHTTP_WsConn * conn);
 /** The connection error that ended it: its close code and a static reason; zero and "" if none. */
 GHTTP_API GHTTP_Result ghttp_ws_conn_error(
     const GHTTP_WsConn * conn, uint16_t * code, const char ** reason);
+
+/** The limit whose passing ended @p conn; ::GHTTP_WS_SIZE_NONE for any other end, or NULL. */
+GHTTP_API GHTTP_WsSizeLimit ghttp_ws_conn_size_limit(const GHTTP_WsConn * conn);
 
 /** Which end this connection is. GHTTP_ERR_INVALID for a NULL argument. */
 GHTTP_API GHTTP_Result ghttp_ws_conn_role(const GHTTP_WsConn * conn, GHTTP_WsRole * role);

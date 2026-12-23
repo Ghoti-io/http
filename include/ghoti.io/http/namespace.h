@@ -375,6 +375,7 @@
 #define ghttp_ws_conn_deflate_active GHOTIIO_HTTP(ghttp_ws_conn_deflate_active)
 #define ghttp_ws_conn_destroy GHOTIIO_HTTP(ghttp_ws_conn_destroy)
 #define ghttp_ws_conn_error GHOTIIO_HTTP(ghttp_ws_conn_error)
+#define ghttp_ws_conn_size_limit GHOTIIO_HTTP(ghttp_ws_conn_size_limit)
 #define ghttp_ws_conn_feed GHOTIIO_HTTP(ghttp_ws_conn_feed)
 #define ghttp_ws_conn_in_frame GHOTIIO_HTTP(ghttp_ws_conn_in_frame)
 #define ghttp_ws_conn_finish GHOTIIO_HTTP(ghttp_ws_conn_finish)

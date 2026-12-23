@@ -63,6 +63,7 @@ struct GHTTP_WsSession {
 
   // The delivery held, and the end.
   int held_set;
+  int frame_by_message;   // the limit of a frame is that of a message
   int pump_after;         // a delivery was taken: more may be decodable with no octet
   GHTTP_WsDelivery held;
   int close_event_seen;   // the peer's Close was delivered by the codec
@@ -176,6 +177,7 @@ GHTTP_Result ghttp_ws_session_create(
     return GHTTP_ERR_INVALID;
   }
   GHTTP_WsLimits l = p->limits;
+  const int frame_by_message = l.max_message_bytes <= l.max_frame_payload;
   l.max_frame_payload = min_u64(l.max_frame_payload, l.max_message_bytes);
   // A part is never larger than the frame it is cut from (and the codec takes no part
   // above half the address space).
@@ -194,6 +196,7 @@ GHTTP_Result ghttp_ws_session_create(
   ws->ping_ms = p->ping_ms;
   ws->idle_ms = p->idle_ms;
   ws->close_ms = p->close_ms;
+  ws->frame_by_message = frame_by_message;
   ws->frame_pace = p->frame_pace;
   ws->write_pace = p->write_pace;
   ws->output_max = p->output_max_bytes;
@@ -254,8 +257,17 @@ static size_t out_size(const GHTTP_WsSession * ws) {
 }
 
 static void tell(GHTTP_WsSession * ws, GHTTP_WsSessionReport what) {
+  int detail = 0;
+  if (what == GHTTP_WS_REPORT_STOPPED) {
+    detail = ws->drain_why;
+  } else if (what == GHTTP_WS_REPORT_TOO_BIG) {
+    detail = (int)ghttp_ws_conn_size_limit(ws->c);
+    if (detail == GHTTP_WS_SIZE_FRAME && ws->frame_by_message) {
+      detail = GHTTP_WS_SIZE_MESSAGE; // The frame's limit was made from the message's.
+    }
+  }
   if (ws->report) {
-    ws->report(ws->report_ctx, what, what == GHTTP_WS_REPORT_STOPPED ? ws->drain_why : 0);
+    ws->report(ws->report_ctx, what, detail);
   }
 }
 

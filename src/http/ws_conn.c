@@ -65,6 +65,7 @@ struct GHTTP_WsConn {
   GHTTP_Result failed;
   uint16_t err_code;
   const char * err_reason;
+  GHTTP_WsSizeLimit err_size;
 
   // Input.
   InState in_state;
@@ -347,6 +348,15 @@ static GHTTP_Result fail(GHTTP_WsConn * c, GHTTP_Result r, uint16_t code,
   return r;
 }
 
+/** Fail for a size limit, and note which. */
+static GHTTP_Result fail_size(
+    GHTTP_WsConn * c, GHTTP_WsSizeLimit which, const char * reason) {
+  if (c->failed == GHTTP_OK) {
+    c->err_size = which;
+  }
+  return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG, reason);
+}
+
 static GHTTP_Result fail_oom(GHTTP_WsConn * c) {
   return fail(c, GHTTP_ERR_OOM, GHTTP_WS_CLOSE_INTERNAL_ERROR, "out of memory");
 }
@@ -367,6 +377,10 @@ GHTTP_Result ghttp_ws_conn_error(
     *reason = c->err_reason ? c->err_reason : "";
   }
   return c->failed;
+}
+
+GHTTP_WsSizeLimit ghttp_ws_conn_size_limit(const GHTTP_WsConn * c) {
+  return c ? c->err_size : GHTTP_WS_SIZE_NONE;
 }
 
 GHTTP_Result ghttp_ws_conn_role(const GHTTP_WsConn * c, GHTTP_WsRole * role) {
@@ -501,7 +515,7 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
   uint64_t frame_cap = frame_compressed ? wire_cap(c->limits.max_frame_payload)
                                         : c->limits.max_frame_payload;
   if (fh->payload_len > frame_cap) {
-    return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
+    return fail_size(c, GHTTP_WS_SIZE_FRAME,
         "a frame is larger than the limit");
   }
   if (fh->opcode == GHTTP_WS_OP_CONTINUATION) {
@@ -515,7 +529,7 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
   }
   uint32_t frames = c->in_message ? c->msg_frames : 0;
   if (frames >= c->limits.max_fragments) {
-    return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
+    return fail_size(c, GHTTP_WS_SIZE_FRAGMENTS,
         "a message has more fragments than the limit");
   }
   bool compressed = c->in_message ? c->msg_compressed : fh->rsv1 != 0;
@@ -523,14 +537,14 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
     uint64_t wire = c->in_message ? c->msg_wire : 0;
     uint64_t cap = wire_cap(c->limits.max_message_bytes);
     if (fh->payload_len > cap - (wire < cap ? wire : cap)) {
-      return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
+      return fail_size(c, GHTTP_WS_SIZE_MESSAGE,
           "a compressed message is larger than the limit");
     }
   } else {
     uint64_t have = c->in_message ? c->msg_total : 0;
     uint64_t cap = c->limits.max_message_bytes;
     if (fh->payload_len > cap - (have < cap ? have : cap)) {
-      return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
+      return fail_size(c, GHTTP_WS_SIZE_MESSAGE,
           "a message is larger than the limit");
     }
   }
@@ -567,10 +581,11 @@ static GHTTP_Result on_header(GHTTP_WsConn * c) {
 static GHTTP_Result inflate_failed(GHTTP_WsConn * c, GHTTP_Result r) {
   switch (r) {
     case GHTTP_ERR_LIMIT:
-      return fail(c, GHTTP_ERR_LIMIT, GHTTP_WS_CLOSE_MESSAGE_TOO_BIG,
-          ghttp_ws_inflate_limit_is_ratio(c->defl)
-              ? "a message inflates past the expansion ratio limit"
-              : "a message inflates past the message size limit");
+      return ghttp_ws_inflate_limit_is_ratio(c->defl)
+          ? fail_size(c, GHTTP_WS_SIZE_EXPANSION,
+              "a message inflates past the expansion ratio limit")
+          : fail_size(c, GHTTP_WS_SIZE_MESSAGE,
+              "a message inflates past the message size limit");
     case GHTTP_ERR_CORRUPT:
       return fail(c, GHTTP_ERR_CORRUPT, GHTTP_WS_CLOSE_INVALID_PAYLOAD,
           "the compressed data is not valid");
