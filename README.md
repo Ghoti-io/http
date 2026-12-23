@@ -1,270 +1,530 @@
 # Ghoti.io HTTP
 
-An HTTP/1.1, HTTP/2 and WebSocket codec: for HTTP/1.1 an incremental parser and a writer
-for requests and responses, for HTTP/2 a frame codec, HPACK and a connection
-state machine for a client or a server, for WebSocket the opening handshake, a
-frame codec and a connection with permessage-deflate, bytes in and bytes out. It never opens a socket, reads a file, asks
-for the time or starts a thread, so the same code serves a server, a client, a
-test and a fuzzer, and it builds before an event loop or TLS exist. It
-implements the message syntax and framing of RFC 9112 and refuses what that RFC
-forbids, so that two parties reading one connection cannot be made to disagree
-about where a message ends.
+Read and write HTTP/1.1, HTTP/2 and WebSocket traffic. The library never touches
+a socket: you hand it the bytes that arrived, and it tells you what they mean and
+gives you the bytes to send. That lets it work with any network code you already
+have, on the client side or the server side.
 
-It is a codec and nothing more: no client, no server, no routing, no cookies, no
-content codings, no HTTP/3, no server push and no stream priorities. A request target is classified into its four forms
-and kept verbatim; decoding and normalising it belongs to the caller.
-[documentation/design.md](documentation/design.md) records what a server built
-on these codecs needs from them (which limit a refusal broke, a graceful
-HTTP/2 shutdown, flow-control credit returned per window) and why each is
-shaped as it is.
+It is written in C17, works from C++, and is part of the
+[Ghoti.io suite](https://github.com/Ghoti-io/suite).
 
-## What it enforces
+> This library is the message layer. It does not open connections, encrypt them,
+> route requests or keep cookies. If you want a server that is ready to run, use
+> [Ghoti.io HTTP Server](https://github.com/Ghoti-io/http-server), which is built
+> on this library.
 
-[documentation/rfc9112.md](documentation/rfc9112.md) lists, rule by rule, what
-the parser and writer enforce and what they leave alone. In short, a message is
-refused with `GHTTP_ERR_CORRUPT` for:
+**Contents:** [A first look](#a-first-look) · [Get it](#get-it) · [What's in the box](#whats-in-the-box) · [More examples](#more-examples) · [Good to know](#good-to-know) · [Learn more](#learn-more) · [Platforms](#platforms-and-status) · [Working on HTTP](#working-on-http)
 
-- both `Content-Length` and `Transfer-Encoding`, or `Content-Length` values that
-  differ;
-- a `Transfer-Encoding` whose last coding is not `chunked`;
-- a bare LF or CR, a NUL, or any other control character;
-- whitespace before a field's colon, and obsolete line folding;
-- a malformed chunk-size line, or chunk data not followed by CRLF;
-- an HTTP/1.1 request without exactly one `Host`, or any request with two or
-  with a value that is not a host and optional port.
+## A first look
 
-Every unbounded quantity (head size, line length, field count, body size, chunk
-size, trailer size and count) is capped by `GHTTP_Limits`. Exceeding a cap is
-`GHTTP_ERR_LIMIT` at the same input byte however the input is split; nothing is
-ever truncated. The parser then says which cap and which part of the message
-(method, target, the rest of the start line, field section, body, chunk size,
-chunk extension, trailer section), which is what a server needs to answer 501,
-414, 431 or 413 as RFC 9112 and RFC 9110 ask.
-
-## HTTP/2
-
-`ghttp_h2_conn_*` (`<ghoti.io/http/h2conn.h>`) is RFC 9113 as bytes in and bytes
-out, by prior knowledge (`PRI * HTTP/2.0`): you feed it what arrived, write what
-it queued, and give it a millisecond tick if its per-interval limits are to
-renew. It tracks every window and refuses to write past one, emits the GOAWAY or
-RST_STREAM bytes itself, and delivers requests and responses as the same
-`GHTTP_Request` and `GHTTP_Response` as the HTTP/1.1 parser. `ghttp_hpack_*`
-(`<ghoti.io/http/hpack.h>`) is the RFC 7541 header codec on its own. Every
-unbounded quantity (frame, header block, CONTINUATION count, header list, table,
-streams, SETTINGS, PING and RST_STREAM per interval, buffered bytes) is capped by
-`GHTTP_H2Limits`, and a decision is the same however the input is cut.
-[documentation/rfc9113.md](documentation/rfc9113.md) and
-[documentation/hpack.md](documentation/hpack.md) list what is enforced, what is
-not, and the extension seams. Extended CONNECT (RFC 8441) is there too: a server
-that sets `GHTTP_H2Limits::enable_connect_protocol` sends
-`SETTINGS_ENABLE_CONNECT_PROTOCOL` and accepts a CONNECT with a `:protocol`,
-which the codec validates and reports and never interprets; a CONNECT stream is
-a tunnel whose DATA is opaque. A server shuts a connection down gracefully in
-the two steps of RFC 9113 section 6.8: `ghttp_h2_conn_announce_shutdown()`
-sends GOAWAY with the last stream id 2^31-1, so requests already in flight are
-still taken, and `ghttp_h2_conn_shutdown()`, a round trip later, names the real
-last stream. With `manual_flow_control`, receive credit goes back when the
-caller says: `ghttp_h2_conn_consume_connection()` and
-`ghttp_h2_conn_consume_stream()` return a stream's octets to the connection
-window and to the stream's window separately, so a server can free the
-connection as soon as it has buffered a body and hold the stream until the
-body is read.
-
-## WebSocket
-
-`ghttp_ws_*` is RFC 6455 and permessage-deflate (RFC 7692) as bytes in and bytes
-out, for either end. The handshake (`<ghoti.io/http/ws_handshake.h>`) works on the
-request and response objects the HTTP/1.1 parser gives and the writer takes: a
-server validates a client's request, refuses with 400, 405, 426 or 431 as the RFC
-says, or builds the `101` with the accept value, the chosen subprotocol and the
-negotiated extensions; a client builds its request and checks the response.
-The connection (`<ghoti.io/http/ws_conn.h>`) then takes the bytes after the
-handshake and reports one event per message, Ping, Pong or Close, however the
-input was cut; it queues the Pong and the Close reply itself, refuses an unmasked
-client frame, a reserved bit, a bad opcode, a fragmented control frame and
-invalid UTF-8 (even split across frames and reads) with the close code the RFC
-names, and caps every unbounded quantity (a frame, a message after decompression,
-fragments, control frames per interval, the handshake, extension parameters, and
-the expansion ratio of a compressed message) with `GHTTP_WsLimits`, closing with
-1009 at the limit and not after it. `ghttp_ws_conn_send_message()` and friends
-write the frames, masking a client's with fresh keys from the kernel generator.
-[documentation/rfc6455.md](documentation/rfc6455.md) and
-[documentation/permessage-deflate.md](documentation/permessage-deflate.md) list
-what is enforced, what is not, and the seams. SHA-1 and the random source come
-from `security`, and deflate from `compress`; there is no build without them.
-
-A WebSocket also runs over an HTTP/2 stream (RFC 8441): `ghttp_ws_server_handshake_h2()`
-and `ghttp_ws_client_handshake_create_h2()` / `_finish_h2()` are the handshake of
-sections 4 and 5 (no key and no accept value, a 200 for the 101, the same
-negotiation), and `<ghoti.io/http/ws_h2.h>` joins the tunnel stream of an
-`h2conn` to a `ghttp_ws_conn` unchanged: DATA in, queued bytes out as the windows
-allow, END_STREAM for the closing handshake, and an abrupt end or a reset reported
-as 1006.
-
-```c
-GHTTP_WsServerOptions options;
-ghttp_ws_server_options_default(&options);
-options.enable_deflate = 1;
-GHTTP_WsServerResult result;
-ghttp_ws_server_handshake(request, &options, response, &result);   // request: parsed
-ghttp_write_response_head(out, response);                          // the 101, or a refusal
-if (result.accepted) {
-  GHTTP_WsConn * conn;
-  ghttp_ws_conn_create(NULL, GHTTP_WS_SERVER, NULL, &result.negotiated, &conn);
-  // then: feed the socket's bytes to ghttp_ws_conn_feed(), write ghttp_ws_conn_output()
-}
-```
-
-## Example
+This program, `greet.c`, reads a request that arrives in two pieces, and writes
+the answer.
 
 ```c
 #include <ghoti.io/http/http.h>
 #include <stdio.h>
 #include <string.h>
 
+// Build a small response and print the bytes a server would send.
+static GHTTP_Result answer(GHTTP_Response * response, GHTTP_Buffer * out) {
+  const char * text = "Hello!\n";
+  char length[24];
+  snprintf(length, sizeof length, "%zu", strlen(text));
+
+  GHTTP_Headers * headers = ghttp_response_headers(response);
+  GHTTP_Result r = ghttp_response_set_status(response, 200, "OK");
+  if (r == GHTTP_OK) {
+    r = ghttp_headers_add(headers, "Content-Type", "text/plain");
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_headers_add(headers, "Content-Length", length);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_write_response_head(out, response);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_buffer_append(out, text, strlen(text));
+  }
+  if (r == GHTTP_OK) {
+    printf("--- reply ---\n");
+    fwrite(ghttp_buffer_data(out), 1, ghttp_buffer_size(out), stdout);
+  }
+  return r;
+}
+
 int main(void) {
+  // What might come from a socket, cut in an awkward place.
+  const char * arrived[] = {
+      "POST /greet?lang=en HTTP/1.1\r\nHost: exam",
+      "ple.com\r\nContent-Length: 5\r\n\r\nworld",
+  };
   GHTTP_Parser * parser = NULL;
-  ghttp_parser_create(GHTTP_PARSE_REQUEST, NULL, NULL, &parser);
+  GHTTP_Response * response = NULL;
+  GHTTP_Buffer * out = NULL;
 
-  const char * input = "GET /hello?name=world HTTP/1.1\r\nHost: example.com\r\n\r\n";
-  size_t length = strlen(input), off = 0;
-  GHTTP_Event ev;
-  do {
-    size_t used;
-    if (ghttp_parser_feed(parser, input + off, length - off, &used, &ev) != GHTTP_OK) {
-      break; /* close the connection */
-    }
-    off += used;
-    if (ev == GHTTP_EVENT_HEAD) {
-      const GHTTP_Request * r = ghttp_parser_request(parser);
-      printf("%s %s\n", ghttp_request_method(r), ghttp_request_target(r));
-    }
-  } while (ev != GHTTP_EVENT_NEED_MORE);
+  // NULL twice: the default limits and the default allocator.
+  GHTTP_Result r = ghttp_parser_create(GHTTP_PARSE_REQUEST, NULL, NULL, &parser);
+  if (r == GHTTP_OK) {
+    r = ghttp_response_create(NULL, &response);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_buffer_create(NULL, &out);
+  }
 
+  for (size_t i = 0; r == GHTTP_OK && i < 2; i++) {
+    const char * data = arrived[i];
+    size_t left = strlen(data);
+    GHTTP_Event event = GHTTP_EVENT_NEED_MORE;
+    do {
+      size_t used = 0;
+      r = ghttp_parser_feed(parser, data, left, &used, &event);
+      if (r != GHTTP_OK) {
+        break;
+      }
+      data += used;
+      left -= used;
+
+      if (event == GHTTP_EVENT_HEAD) {
+        const GHTTP_Request * request = ghttp_parser_request(parser);
+        printf("%s %s\n", ghttp_request_method(request),
+            ghttp_request_target(request));
+      }
+      else if (event == GHTTP_EVENT_BODY) {
+        const void * body;
+        size_t length;
+        ghttp_parser_body(parser, &body, &length);
+        printf("body: %.*s\n", (int)length, (const char *)body);
+      }
+      else if (event == GHTTP_EVENT_END) {
+        r = answer(response, out);
+      }
+    } while (r == GHTTP_OK && event != GHTTP_EVENT_NEED_MORE);
+  }
+
+  if (r != GHTTP_OK) {
+    fprintf(stderr, "failed: %s\n", ghttp_result_string(r));
+  }
+  ghttp_buffer_destroy(out);
+  ghttp_response_destroy(response);
   ghttp_parser_destroy(parser);
-  return 0;
+  return r == GHTTP_OK ? 0 : 1;
 }
 ```
 
-The input may arrive in pieces of any size, from one byte to a whole pipelined
-burst; the events and the data behind them are the same. `examples/echo.c`
-feeds three bytes at a time and answers with the writer.
+It prints:
 
-## The parser
+```
+POST /greet?lang=en
+body: world
+--- reply ---
+HTTP/1.1 200 OK
+Content-Type: text/plain
+Content-Length: 7
 
-- `ghttp_parser_create(kind, limits, allocator, &parser)` makes a request
-  parser (the server side) or a response parser (the client side). `NULL` limits
-  and `NULL` allocator mean the defaults.
-- `ghttp_parser_feed()` uses a prefix of the input and reports one event:
-  `HEAD` (read it with `ghttp_parser_request()` or `ghttp_parser_response()`),
-  `BODY` (`ghttp_parser_body()`: bytes already free of chunk framing, pointing
-  into your buffer), `END` (the message is complete; trailers are in
-  `ghttp_parser_trailers()`), or `NEED_MORE`. Call again with what is left until
-  `NEED_MORE`. Bytes after a message's end begin the next message.
-- Any error other than `GHTTP_ERR_INVALID` ends the stream: the parser keeps
-  returning it, and the connection should be closed. After `GHTTP_ERR_LIMIT`,
-  `ghttp_parser_limit_part()` and `ghttp_parser_limit_cap()` say where and which
-  cap ([documentation/rfc9112.md](documentation/rfc9112.md), "Limits", maps
-  each part to the status the RFCs point to).
-- `ghttp_parser_finish()` is the peer closing. A response body that has no
-  length ends there; anywhere else it is `GHTTP_ERR_CORRUPT`, because a
-  truncated body is never reported as a complete one.
-- A response parser needs `ghttp_parser_expect_response_to("HEAD")` before the
-  response to a HEAD (and `"CONNECT"` for a tunnel): the answer to a HEAD has no
-  body whatever its headers say.
-- `ghttp_parser_framing()` and `ghttp_parser_upgrade()` report how the body is
-  framed and whether the message is a CONNECT or an upgrade. A 101, or a 2xx to
-  CONNECT, ends HTTP reading: the parser uses no more input and the rest is
-  the other protocol's.
-
-## The writer
-
-`ghttp_write_request_head()` and `ghttp_write_response_head()` append a head to
-a `GHTTP_Buffer`; `ghttp_write_chunk()` and `ghttp_write_chunked_end()` frame a
-chunked body. The writer checks heads with the parser's own head predicates
-(`GHTTP_ERR_INVALID`): no CR, LF, NUL or other control character in a value, a
-token method and field names, a legal target for the method, a Content-Length
-that does not conflict with a Transfer-Encoding, an HTTP/1.1 request with
-exactly one Host, and a Host value that is an authority. It does not consult `GHTTP_Limits`, does not check that the
-body you append matches the framing headers, and does not apply the bodyless
-status rules. The objects it writes are
-the objects the parser returns, so a message can be parsed, edited and written
-again.
-
-## Building
-
-[cutil](https://github.com/Ghoti-io/cutil),
-[security](https://github.com/Ghoti-io/security) and
-[compress](https://github.com/Ghoti-io/compress) must already be installed
-where pkg-config can see them. A dependency it cannot find is a hard error
-naming the fix.
-
-```bash
-make
-make test
-sudo make install
+Hello!
 ```
 
-Or with the suite (https://github.com/Ghoti-io/suite): from a checkout of
-it, `./clone.sh` clones every library into a `libs/` directory beside the
-checkout, and `./install.sh` builds and installs all of them, in dependency
-order, into a `.local/` directory beside it as well (by default inside the
-suite's pinned build container). Then, from the directory that holds both:
+## Get it
+
+HTTP comes with the Ghoti.io suite. Follow the
+[suite's instructions](https://github.com/Ghoti-io/suite) to build and install
+the libraries, then compile your program with:
+
+```bash
+cc -o greet greet.c $(pkg-config --cflags --libs ghoti.io-http-0)
+```
+
+The suite's "Use a library in your program" section covers the setup this
+command needs.
+
+## What's in the box
+
+`#include <ghoti.io/http/http.h>` brings in everything. You can also include
+only the header you need.
+
+**HTTP/1.1**
+
+| I want to... | Header | Start with |
+| --- | --- | --- |
+| Read requests or responses | [`parser.h`](include/ghoti.io/http/parser.h) | `ghttp_parser_create()`, `ghttp_parser_feed()` |
+| Write a request or a response | [`writer.h`](include/ghoti.io/http/writer.h) | `ghttp_write_request_head()`, `ghttp_write_response_head()` |
+| Send a body whose length I don't know yet | [`writer.h`](include/ghoti.io/http/writer.h) | `ghttp_write_chunk()`, `ghttp_write_chunked_end()` |
+
+**Both versions**
+
+| I want to... | Header | Start with |
+| --- | --- | --- |
+| Look at or build a request | [`request.h`](include/ghoti.io/http/request.h) | `ghttp_request_create()`, `ghttp_request_target_split()` |
+| Look at or build a response | [`response.h`](include/ghoti.io/http/response.h) | `ghttp_response_create()`, `ghttp_response_set_status()` |
+| Find or add a header | [`headers.h`](include/ghoti.io/http/headers.h) | `ghttp_headers_find()`, `ghttp_headers_add()` |
+| Change how much a peer may send | [`core.h`](include/ghoti.io/http/core.h) | `ghttp_limits_default()` |
+
+**HTTP/2**
+
+| I want to... | Header | Start with |
+| --- | --- | --- |
+| Run one end of a connection | [`h2conn.h`](include/ghoti.io/http/h2conn.h) | `ghttp_h2_conn_create()`, `ghttp_h2_conn_feed()`, `ghttp_h2_conn_output()` |
+| Compress and expand headers on their own | [`hpack.h`](include/ghoti.io/http/hpack.h) | `ghttp_hpack_encode()`, `ghttp_hpack_decode()` |
+| Read and write single frames | [`h2frame.h`](include/ghoti.io/http/h2frame.h) | see the header |
+
+**WebSocket**
+
+| I want to... | Header | Start with |
+| --- | --- | --- |
+| Accept or ask for a WebSocket | [`ws_handshake.h`](include/ghoti.io/http/ws_handshake.h) | `ghttp_ws_server_handshake()`, `ghttp_ws_client_handshake_create()` |
+| Exchange messages | [`ws_conn.h`](include/ghoti.io/http/ws_conn.h) | `ghttp_ws_conn_create()`, `ghttp_ws_conn_feed()`, `ghttp_ws_conn_send_message()` |
+| Carry a WebSocket over HTTP/2 | [`ws_h2.h`](include/ghoti.io/http/ws_h2.h) | `ghttp_ws_h2_create()` |
+
+## More examples
+
+### An HTTP/2 request and its answer
+
+An HTTP/2 connection is an object at each end. You feed it what arrived, act on
+the events, and send whatever it has waiting. Here both ends are in one program,
+and `carry()` stands in for the network.
+
+```c
+#include <ghoti.io/http/http.h>
+#include <stdio.h>
+
+static GHTTP_Result reply(GHTTP_H2Conn * server, uint32_t stream) {
+  GHTTP_Response * response = NULL;
+  size_t taken;
+  GHTTP_Result r = ghttp_response_create(NULL, &response);
+  if (r == GHTTP_OK) {
+    r = ghttp_response_set_status(response, 200, NULL);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_h2_conn_send_response(server, stream, response, 0);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_h2_conn_send_data(server, stream, "Hello!", 6, 1, &taken);
+  }
+  ghttp_response_destroy(response);
+  return r;
+}
+
+// Take what `from` wants to send, give it to `to`, and act on the events.
+static GHTTP_Result carry(GHTTP_H2Conn * from, GHTTP_H2Conn * to) {
+  size_t length, at = 0;
+  const uint8_t * bytes = ghttp_h2_conn_output(from, &length);
+  GHTTP_H2Event event;
+  do {
+    size_t used = 0;
+    GHTTP_Result r = ghttp_h2_conn_feed(to, bytes + at, length - at, &used, &event);
+    if (r != GHTTP_OK) {
+      return r;
+    }
+    at += used;
+
+    if (event.type == GHTTP_H2_EVENT_HEADERS
+        && ghttp_h2_conn_role(to) == GHTTP_H2_SERVER) {
+      const GHTTP_Request * request = ghttp_h2_conn_request(to);
+      printf("server: %s %s\n", ghttp_request_method(request),
+          ghttp_request_target(request));
+      r = reply(to, event.stream_id);
+      if (r != GHTTP_OK) {
+        return r;
+      }
+    }
+    else if (event.type == GHTTP_H2_EVENT_HEADERS) {
+      printf("client: status %d\n",
+          ghttp_response_status(ghttp_h2_conn_response(to)));
+    }
+    else if (event.type == GHTTP_H2_EVENT_DATA) {
+      printf("client: %.*s\n", (int)event.data_len, (const char *)event.data);
+    }
+  } while (event.type != GHTTP_H2_EVENT_NEED_MORE);
+  ghttp_h2_conn_output_consume(from, length);
+  return GHTTP_OK;
+}
+
+int main(void) {
+  GHTTP_H2Conn * client = NULL;
+  GHTTP_H2Conn * server = NULL;
+  GHTTP_Request * request = NULL;
+  uint32_t stream;
+
+  GHTTP_Result r = ghttp_h2_conn_create(NULL, GHTTP_H2_CLIENT, NULL, &client);
+  if (r == GHTTP_OK) {
+    r = ghttp_h2_conn_create(NULL, GHTTP_H2_SERVER, NULL, &server);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_request_create(NULL, &request);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_request_set_target(request, "/greet");
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_headers_add(ghttp_request_headers(request), "Host", "example.com");
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_h2_conn_send_request(client, request, "https", 1, &stream);
+  }
+
+  // Carry bytes both ways until neither end has anything to send.
+  while (r == GHTTP_OK
+      && (ghttp_h2_conn_output_size(client) || ghttp_h2_conn_output_size(server))) {
+    r = carry(client, server);
+    if (r == GHTTP_OK) {
+      r = carry(server, client);
+    }
+  }
+
+  if (r != GHTTP_OK) {
+    fprintf(stderr, "failed: %s\n", ghttp_result_string(r));
+  }
+  ghttp_request_destroy(request);
+  ghttp_h2_conn_destroy(server);
+  ghttp_h2_conn_destroy(client);
+  return r == GHTTP_OK ? 0 : 1;
+}
+```
+
+It prints:
+
+```
+server: GET /greet
+client: status 200
+client: Hello!
+```
+
+When `ghttp_h2_conn_feed()` fails on a real connection, it has already queued the
+message that tells the peer why. Send the output one last time, then close.
+
+### A WebSocket echo
+
+A WebSocket starts as an HTTP request. Once the server accepts it, both sides
+exchange messages through a `GHTTP_WsConn`. This program is again both ends at
+once.
+
+```c
+#include <ghoti.io/http/http.h>
+#include <stdio.h>
+
+// Agree to talk WebSocket, and create a connection for each end.
+static GHTTP_Result open_both(GHTTP_WsConn ** client, GHTTP_WsConn ** server) {
+  GHTTP_Request * request = NULL;
+  GHTTP_Response * response = NULL;
+  GHTTP_WsClientHandshake * handshake = NULL;
+  GHTTP_WsServerResult at_server;
+  GHTTP_WsClientResult at_client;
+  GHTTP_WsClientOptions options;
+  ghttp_ws_client_options_default(&options);
+  options.host = "example.com";
+  options.target = "/chat";
+
+  GHTTP_Result r = ghttp_request_create(NULL, &request);
+  if (r == GHTTP_OK) {
+    r = ghttp_response_create(NULL, &response);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_client_handshake_create(NULL, &options, request, &handshake);
+  }
+  // On a real connection the request and the response are written with writer.h
+  // and read with parser.h. Here they are handed over directly.
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_server_handshake(request, NULL, response, &at_server);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_client_handshake_finish(handshake, response, &at_client);
+  }
+  if (r == GHTTP_OK && !(at_server.accepted && at_client.accepted)) {
+    r = GHTTP_ERR_CORRUPT;
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_conn_create(
+        NULL, GHTTP_WS_CLIENT, NULL, &at_client.negotiated, client);
+  }
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_conn_create(
+        NULL, GHTTP_WS_SERVER, NULL, &at_server.negotiated, server);
+  }
+  ghttp_ws_client_handshake_destroy(handshake);
+  ghttp_response_destroy(response);
+  ghttp_request_destroy(request);
+  return r;
+}
+
+// Take what `from` wants to send and give it to `to`. The server echoes.
+static GHTTP_Result carry(GHTTP_WsConn * from, GHTTP_WsConn * to, int echo) {
+  size_t length, at = 0;
+  const uint8_t * bytes = ghttp_ws_conn_output(from, &length);
+  GHTTP_WsEvent event;
+  do {
+    size_t used = 0;
+    GHTTP_Result r = ghttp_ws_conn_feed(to, bytes + at, length - at, &used, &event);
+    if (r != GHTTP_OK) {
+      return r;
+    }
+    at += used;
+    if (event.type == GHTTP_WS_EVENT_TEXT) {
+      printf("%s got: %.*s\n", echo ? "server" : "client", (int)event.data_len,
+          (const char *)event.data);
+      if (echo) {
+        r = ghttp_ws_conn_send_message(
+            to, GHTTP_WS_MESSAGE_TEXT, event.data, event.data_len);
+        if (r != GHTTP_OK) {
+          return r;
+        }
+      }
+    }
+  } while (event.type != GHTTP_WS_EVENT_NEED_MORE);
+  ghttp_ws_conn_output_consume(from, length);
+  return GHTTP_OK;
+}
+
+int main(void) {
+  GHTTP_WsConn * client = NULL;
+  GHTTP_WsConn * server = NULL;
+
+  GHTTP_Result r = open_both(&client, &server);
+  if (r == GHTTP_OK) {
+    r = ghttp_ws_conn_send_message(client, GHTTP_WS_MESSAGE_TEXT, "hello", 5);
+  }
+  if (r == GHTTP_OK) {
+    r = carry(client, server, 1);
+  }
+  if (r == GHTTP_OK) {
+    r = carry(server, client, 0);
+  }
+
+  if (r != GHTTP_OK) {
+    fprintf(stderr, "failed: %s\n", ghttp_result_string(r));
+  }
+  ghttp_ws_conn_destroy(server);
+  ghttp_ws_conn_destroy(client);
+  return r == GHTTP_OK ? 0 : 1;
+}
+```
+
+It prints:
+
+```
+server got: hello
+client got: hello
+```
+
+[`examples/echo.c`](examples/echo.c) is an HTTP/1.1 example with a chunked body.
+
+## Good to know
+
+- **Keep feeding until you get `NEED_MORE`.** Each call reports one event and says
+  how many bytes it used. Call again with the rest. The events mean the same
+  thing however the bytes were cut up, but body data may come in several pieces.
+- **An error ends the connection.** After any error except
+  `GHTTP_ERR_INVALID`, which means a bad argument, the parser keeps returning the
+  same error. Close the connection. HTTP/2 also has errors that end only one
+  stream, and those come as events.
+- **Tell the parser when the peer closes.** Some HTTP/1.1 responses end when the
+  connection does. `ghttp_parser_finish()` tells a complete one from one that was
+  cut short.
+- **A client must say what it asked.** The answer to a `HEAD` request has no body,
+  whatever its headers say. Call `ghttp_parser_expect_response_to("HEAD")` first,
+  with the parser as its first argument.
+- **Copy what you want to keep.** Body and message data is only valid until the
+  next call that feeds the same object.
+- **It is strict on purpose.** A message that two programs could read differently
+  is refused, such as one with both `Content-Length` and `Transfer-Encoding`.
+  Lines must end in CRLF; a bare LF is refused.
+- **Everything a peer sends has a limit.** By default an HTTP/1.1 message may have
+  64 KiB of headers, 100 header fields and a 16 MiB body. HTTP/2 and WebSocket
+  have limits of their own, also with 16 MiB for a body or a message. A limit of
+  0 means none is allowed, not "unlimited". After `GHTTP_ERR_LIMIT`,
+  `ghttp_parser_limit_part()` says what was too big, so a server can choose
+  between 413, 414, 431 and 501.
+- **HTTP/2 and WebSocket connections need a clock.** Some limits count frames for
+  each 10 seconds. Call `ghttp_h2_conn_tick()` or `ghttp_ws_conn_tick()` with the
+  time as you go. Without it the counts never start again, and a long connection
+  ends up refused.
+- **Send HTTP/2 data in a loop.** `ghttp_h2_conn_send_data()` takes only as much
+  as the peer has room for. Offer the rest after a `WINDOW_UPDATE` event.
+- **Check the `Origin` of a WebSocket request.** Any website can make a visitor's
+  browser connect to your server with that visitor's cookies. The handshake gives
+  you `origin` in its result, but accepting it is your decision.
+- **Compression is off for WebSockets** until you set `enable_deflate`. Compressed
+  bodies in HTTP (`Content-Encoding`) are passed through as they are.
+- **The writer checks heads, not bodies.** It refuses a header that could smuggle
+  in a second one, but it cannot tell whether the body you send matches the
+  `Content-Length` you wrote.
+- **Data can be wiped from memory.** Received data is kept only in memory from the
+  allocator you pass, and copies on the stack are overwritten before a call
+  returns. An allocator that clears what it frees therefore leaves none of it
+  behind. The default one does not clear.
+  [`allocator.h`](include/ghoti.io/http/allocator.h) has the details.
+- **Use an object from one thread at a time.**
+
+## Learn more
+
+- [HTTP/1.1](documentation/rfc9112.md): every rule that is enforced, what is
+  left to you, and which status fits each limit.
+- [HTTP/2](documentation/rfc9113.md) and its
+  [header compression](documentation/hpack.md).
+- [WebSocket](documentation/rfc6455.md) and its
+  [message compression](documentation/permessage-deflate.md).
+- [Design](documentation/design.md): what a server needs from this library, and
+  why each part has the shape it has.
+
+For the full reference, run `make docs` and open `docs/html/index.html`.
+
+## Platforms and status
+
+HTTP has not had its first release, so its API can still change. Its answers are
+compared with several other implementations, among them llhttp, nghttp2 and Go's.
+
+Not included:
+
+- HTTP/3.
+- HTTP/2 server push, stream priorities, and the `Upgrade: h2c` way of starting.
+  Priority information is accepted and ignored.
+- Decoding or normalizing the request target. You get it as it was sent, split
+  into path and query if you ask.
+
+| Platform | State |
+| --- | --- |
+| Linux | The main platform, tested with every change |
+| Windows | Cross-built and tested under Wine; not tested on a real Windows machine |
+| macOS | Has build support, but has never been run there |
+
+## Working on HTTP
+
+HTTP needs [CUtil](https://github.com/Ghoti-io/cutil) (memory allocation),
+[Security](https://github.com/Ghoti-io/security) (SHA-1 and random numbers, for
+WebSockets) and [Compress](https://github.com/Ghoti-io/compress) (for compressed
+WebSocket messages). The suite installs them for you. The tests also need
+[GoogleTest](https://github.com/google/googletest), Python 3, and Podman or
+Docker.
+
+From the directory that holds `suite/` and `libs/`, after a local install:
 
 ```bash
 export PKG_CONFIG_PATH="$PWD/.local/share/pkgconfig"
+make -C libs/http oracle-build
 make -C libs/http test PREFIX="$PWD/.local"
 ```
 
-`make test` runs the unit tests and the gates: `check-symbols` (every exported
-symbol carries the version namespace), `check-aliasing`, `check-harden` (the
-library has stack canaries, checked copies, stack-clash protection and, on
-x86, control-flow protection; it binds its functions when it is loaded, and its
-table of them is read-only from then on),
-`check-hpack-tables` (the generated HPACK tables are what RFC 7541 says),
-`fuzz-replay` (every fuzz harness built with the ordinary compiler and fed its
-committed corpus once, so the harnesses' invariants run on every commit),
-`check-defects`, which plants defects in a copy of the source (accepting
-Content-Length with Transfer-Encoding, ignoring a limit twice, a limit reported
-as the wrong part of the message (once for each part), a size beyond 64 bits
-reported as a chunk size, Content-Length members that disagree hidden by an
-overflow, a length that frames no body refused, a request line's spaces read as
-the wrong element, every other limit site reported as the wrong part, a
-limit returned without its part, a result that
-depends on where the input was split, an HTTP/2 flow-control off by one, an
-unbounded CONTINUATION run, an HPACK table-size update not enforced, a skipped
-stream-state check, an unmasked WebSocket frame accepted, UTF-8 not carried across
-fragments, a fragmented control frame allowed, an inflate bomb limit off, a setting
-accepted from a client, a `:protocol` without the setting, a tunnel that ignores
-END_STREAM, a handshake key accepted over HTTP/2, a graceful-shutdown GOAWAY that
-names the real last stream first, stream credit returned by a connection-only
-consume, GOAWAY debug data over the peer's frame size or past the output
-limit, a GOAWAY without debug data refused, refusals after our GOAWAY counted
-as resets, an announcement one octet past the frame size, at a client or after
-a GOAWAY, credit returned for stream 0 or a stream never opened, and a closed
-stream keeping its held connection credit, which the HTTP/2 fuzz harness's
-replay has to catch) and
-requires the tests to go red for each
-(`GHOTI_PLANT_WORKERS` sets how many run at once),
-`check-defects-selftest`, which shows that gate turning red, and
-`check-oracle`, which parses a generated corpus (valid and invalid) with this
-library and with llhttp, h11 and Go's net/http in one pinned container image
-and requires every disagreement to be explained by a rule in
-`tools/oracle/known-disagreements.tsv`; the HTTP/2 half does the same for
-connections and HPACK (Extended CONNECT included) against nghttp2, h2 (Python)
-and Go's `x/net/http2`, with `tools/oracle/known-h2-disagreements.tsv`, and a
-WebSocket carried over HTTP/2 between this library and h2 with websockets (both
-ends) and between this library and Go's `x/net/http2` (a tunnel, both ends).
-It needs docker or podman and the image (`make oracle-build`), and **fails**
-without them; `make check-oracle-gate` shows the gate going red for planted
-defects. `make test-valgrind`,
-`make test-asan`, `make coverage` and `make fuzz FUZZ_TIME=60` (libFuzzer, needs
-clang) are the others. It depends on `cutil` (the allocator), `security` (SHA-1 and
-the random source, for the WebSocket handshake and masking keys) and `compress`
-(deflate, for permessage-deflate).
+`oracle-build` makes the container image with the other implementations. It runs
+the `docker` command, which Podman can also provide. You need the image once, and
+`make test` fails without it.
 
-## Status
+| Command | What it does |
+| --- | --- |
+| `make test` | Runs the tests, the comparison with other implementations, and a check that the tests catch planted bugs |
+| `make test-asan` | Runs the tests with memory and undefined-behavior checks |
+| `make test-valgrind` | Runs the tests under Valgrind |
+| `make check-oracle` | Runs only the comparison |
+| `make coverage` | Reports how much of the code the tests reach |
+| `make fuzz` | Builds and runs the fuzzers (needs Clang) |
+| `make help` | Lists everything else |
 
-Version 0.0.0, Linux verified. The Windows and macOS branches of the Makefile
-are copied from `model` and have not been run. Contributions are not being
-accepted at this time; see [CONTRIBUTING.md](CONTRIBUTING.md).
+[Development](documentation/development.md) describes the source layout and the
+checks.
+
+## License
+
+LGPL-3.0-only. See [COPYING.LESSER](COPYING.LESSER) for the license, and
+[COPYING](COPYING) for the GPL text it is written as additional permissions
+on top of.
+
+Contributions are not being accepted at this time; see
+[CONTRIBUTING.md](CONTRIBUTING.md) for what is useful instead.
