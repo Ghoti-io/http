@@ -1914,10 +1914,21 @@ plant ws-inflated-piece-left src/http/ws_deflate.c testWiping \
   (void)gsec_wipe(piece, touched);' \
   '      inflate_through(d, in, n, out, stop, used, more, piece, &touched);'
 
-plant ws-inflated-piece-left-by-the-longest src/http/ws_deflate.c testWiping \
+plant ws-inflated-piece-left-by-the-longest src/http/ws_internal.h testWiping \
   'Wiping.WhatWasInflatedIsNotLeft @ wipe-inflate' \
   '  if (n > *touched) {' \
   '  if (n > 0) {'
+
+plant ws-inflated-surplus-left src/http/ws_deflate.c testWiping \
+  'Wiping.WhatTheDecompressorWritesPastItsOutputIsNotLeft @ wipe-inflate-surplus' \
+  '#define PIECE_SURPLUS 64u' \
+  '#define PIECE_SURPLUS 0u'
+
+plant ws-failed-call-believed src/http/ws_internal.h testWs_deflate \
+  'WsDeflatePiece.AllOfWhatAFailedCallWasGivenIsOverwritten @ wipe-count-on-error' \
+  '  size_t n = ok && room - used > surplus' \
+  '  (void)ok;
+  size_t n = room - used > surplus'
 
 plant ws-inflated-piece-left-on-limit src/http/ws_deflate.c testWiping \
   'Wiping.WhatWasInflatedIsNotLeftWhenAPartOrALimitStopsIt @ wipe-inflate-error' \
@@ -1928,14 +1939,16 @@ plant ws-inflated-piece-left-on-limit src/http/ws_deflate.c testWiping \
 
 plant ws-inflated-piece-left-on-corrupt src/http/ws_deflate.c testWiping \
   'Wiping.WhatWasInflatedIsNotLeftWhenTheDataIsCorrupt @ wipe-inflate-corrupt' \
-  '    touch(touched, s, dst.used, PIECE_SURPLUS, want);
+  '    ghttp_ws_piece_touch(
+        touched, s == GCOMP_OK, dst.used, PIECE_SURPLUS, want);
     if (s != GCOMP_OK) {
       return from_gcomp(s);
     }' \
   '    if (s != GCOMP_OK) {
       return from_gcomp(s);
     }
-    touch(touched, s, dst.used, PIECE_SURPLUS, want);'
+    ghttp_ws_piece_touch(
+        touched, s == GCOMP_OK, dst.used, PIECE_SURPLUS, want);'
 
 plant ws-masked-piece-left src/http/ws_conn.c testWiping \
   'Wiping.AMessageSentIsNotLeft @ wipe-mask' \
@@ -1947,6 +1960,17 @@ plant ws-deflated-piece-left src/http/ws_deflate.c testWiping \
   '  GHTTP_Result r = compress_through(d, in, n, fin, out, piece, &touched);
   (void)gsec_wipe(piece, touched);' \
   '  GHTTP_Result r = compress_through(d, in, n, fin, out, piece, &touched);'
+
+plant ws-deflated-update-left src/http/ws_deflate.c testWiping \
+  'Wiping.ALongCompressedMessageSentIsNotLeft @ wipe-deflate-update' \
+  '    gcomp_status_t s = gcomp_encoder_update(d->enc, &src, &dst);
+    ghttp_ws_piece_touch(touched, s == GCOMP_OK, dst.used, 0, PIECE);' \
+  '    gcomp_status_t s = gcomp_encoder_update(d->enc, &src, &dst);'
+
+plant h2-ping-left src/http/h2conn.c testWiping \
+  'Wiping.AnHttp2PingIsNotLeft @ wipe-ping' \
+  '    (void)gsec_wipe(f.ping, sizeof(f.ping));' \
+  ''
 
 plant ws-close-reason-left src/http/ws_conn.c testWiping \
   'Wiping.TheReasonOfACloseSentIsNotLeft @ wipe-close-reason' \

@@ -295,6 +295,9 @@ else once a call has returned.
 - *What is sent counts too*: the piece a client masks through (its key goes in
   the same frame, so masked is not hidden), the compressor's, a Close's reason,
   and a field name lowered for HTTP/2.
+- *An HTTP/2 frame points into the input*, which is the allocator's; only the 8
+  octets of a PING are copied, and that copy is overwritten when the frame has
+  been dealt with.
 - *`gsec_wipe()`* does the overwriting; the compiler cannot remove it.
 - *Reused storage is not cleared between messages.* The allocator sees the block
   when it grows, is trimmed or is destroyed, and an application that wants a

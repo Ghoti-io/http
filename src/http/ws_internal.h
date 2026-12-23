@@ -111,6 +111,20 @@ GHTTP_Result ghttp_ws_deflate_open(const GHTTP_Allocator * allocator,
 void ghttp_ws_deflate_close(GHTTP_WsDeflate * d);
 
 /**
+ * Raise @p touched, how much of a piece on the stack is to be overwritten, to
+ * what a call that was given @p room octets of the piece may have written: the
+ * @p used it reports and @p surplus more. A call that failed (@p ok is false)
+ * may have written more than it reports, so then it is all of them.
+ */
+static inline void ghttp_ws_piece_touch(
+    size_t * touched, bool ok, size_t used, size_t surplus, size_t room) {
+  size_t n = ok && room - used > surplus ? used + surplus : room;
+  if (n > *touched) {
+    *touched = n;
+  }
+}
+
+/**
  * Compress the next piece of a message and append it to @p out, flushed to a
  * byte boundary so that all of @p in is in what was appended. With @p fin the
  * message is ended, and the trailing 0x00 0x00 0xff 0xff of RFC 7692 section 7.2.1 is

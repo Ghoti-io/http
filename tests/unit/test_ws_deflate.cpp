@@ -80,6 +80,22 @@ GHTTP_WsLimits limits() {
 
 } // namespace
 
+// How much of the piece on the stack is overwritten after a call that wrote to
+// it. A decompressor or a compressor that fails is not relied on for how much
+// it wrote before it did, whatever it reports.
+TEST(WsDeflatePiece, AllOfWhatAFailedCallWasGivenIsOverwritten) {
+  size_t touched = 0;
+  ghttp_ws_piece_touch(&touched, true, 10, 64, 1000);
+  EXPECT_EQ(touched, 74u) << "what it reports, and what it may have written past that";
+  ghttp_ws_piece_touch(&touched, true, 5, 64, 1000);
+  EXPECT_EQ(touched, 74u) << "the most of any call";
+  ghttp_ws_piece_touch(&touched, true, 990, 64, 1000);
+  EXPECT_EQ(touched, 1000u) << "never more than it was given";
+  touched = 0;
+  ghttp_ws_piece_touch(&touched, false, 10, 64, 1000);
+  EXPECT_EQ(touched, 1000u) << "[check: wipe-count-on-error]";
+}
+
 // ---- The RFC's own octets: section 7.2.3 --------------------------------------------------------------
 
 TEST(WsDeflate, The_Hello_ExampleIsCompressedToTheRfcsOctetsAndTheirTrailerIsNotSent) {

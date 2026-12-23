@@ -38,6 +38,7 @@
 #include "h2_internal.h"
 #include "http_internal.h"
 #include <ghoti.io/cutil/allocator.h>
+#include <ghoti.io/security/secret.h>
 #include <string.h>
 
 typedef enum { HOW_SENT_RST, HOW_RECV_RST, HOW_ENDED } ClosedHow;
@@ -1552,16 +1553,16 @@ static GHTTP_Result on_header_stream_error(GHTTP_H2Conn * c) {
   return stream_error(c, id, c->hdr_err.code, HOW_SENT_RST);
 }
 
-static GHTTP_Result process_frame(GHTTP_H2Conn * c) {
+/** process_frame(), with @p f for the frame it reads. */
+static GHTTP_Result process_frame_through(GHTTP_H2Conn * c, GHTTP_H2Frame * f) {
   const uint8_t * payload = (const uint8_t *)ghttp_buffer_data(c->in)
       + GHTTP_H2_FRAME_HEADER_SIZE;
   if (c->hdr_stream_error) {
     return on_header_stream_error(c);
   }
-  GHTTP_H2Frame f;
   GHTTP_H2FrameError err;
   GHTTP_Result r = ghttp_h2_frame_parse(
-      &c->hdr, payload, c->limits.max_frame_size, &f, &err);
+      &c->hdr, payload, c->limits.max_frame_size, f, &err);
   if (r != GHTTP_OK) {
     if (err.connection) {
       return conn_fail(c, err.code, "malformed frame", GHTTP_ERR_CORRUPT);
@@ -1573,49 +1574,60 @@ static GHTTP_Result process_frame(GHTTP_H2Conn * c) {
 
   // Only progress (HEADERS, or DATA with data or END_STREAM) ends a run of
   // empty DATA frames: interleaving PINGs or WINDOW_UPDATEs does not.
-  bool empty_data = f.header.type == GHTTP_H2_DATA && f.data_len == 0
-      && !f.end_stream;
+  bool empty_data = f->header.type == GHTTP_H2_DATA && f->data_len == 0
+      && !f->end_stream;
   if (empty_data) {
     if (++c->n_empty_data > c->limits.max_empty_data_frames) {
       return calm(c, "too many empty DATA frames");
     }
-  } else if (f.header.type == GHTTP_H2_HEADERS
-      || (f.header.type == GHTTP_H2_DATA && (f.data_len > 0 || f.end_stream))) {
+  } else if (f->header.type == GHTTP_H2_HEADERS
+      || (f->header.type == GHTTP_H2_DATA && (f->data_len > 0 || f->end_stream))) {
     c->n_empty_data = 0;  // progress; any other frame leaves the count where it was
   }
 
-  switch (f.header.type) {
+  switch (f->header.type) {
     case GHTTP_H2_DATA:
-      return on_data(c, &f);
+      return on_data(c, f);
     case GHTTP_H2_HEADERS:
-      return on_headers(c, &f);
+      return on_headers(c, f);
     case GHTTP_H2_PRIORITY:
-      return h2_handle_priority(c, &f);
+      return h2_handle_priority(c, f);
     case GHTTP_H2_RST_STREAM: {
       GHTTP_Result counted = count_provoked(c);
-      return counted != GHTTP_OK ? counted : on_rst(c, &f);
+      return counted != GHTTP_OK ? counted : on_rst(c, f);
     }
     case GHTTP_H2_SETTINGS:
-      return on_settings(c, &f);
+      return on_settings(c, f);
     case GHTTP_H2_PUSH_PROMISE:
       return h2_refuse_push(c);
     case GHTTP_H2_PING:
-      return on_ping(c, &f);
+      return on_ping(c, f);
     case GHTTP_H2_GOAWAY:
-      return on_goaway(c, &f);
+      return on_goaway(c, f);
     case GHTTP_H2_WINDOW_UPDATE:
-      return on_window_update(c, &f);
+      return on_window_update(c, f);
     case GHTTP_H2_CONTINUATION:
-      return on_continuation(c, &f);
+      return on_continuation(c, f);
     default:
-      if (f.header.type == GHTTP_H2_PRIORITY_UPDATE) {
-        GHTTP_Result checked = check_priority_update(c, &f);
+      if (f->header.type == GHTTP_H2_PRIORITY_UPDATE) {
+        GHTTP_Result checked = check_priority_update(c, f);
         if (checked != GHTTP_OK) {
           return checked;
         }
       }
-      return on_unknown(c, &f);
+      return on_unknown(c, f);
   }
+}
+
+static GHTTP_Result process_frame(GHTTP_H2Conn * c) {
+  // A PING's octets are the only ones a parsed frame has a copy of; the rest
+  // it points to, in the input.
+  GHTTP_H2Frame f;
+  GHTTP_Result r = process_frame_through(c, &f);
+  if (c->hdr.type == GHTTP_H2_PING) {
+    (void)gsec_wipe(f.ping, sizeof(f.ping));
+  }
+  return r;
 }
 
 // ---------------------------------------------------------------------------

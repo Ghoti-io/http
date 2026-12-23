@@ -405,19 +405,6 @@ static GHTTP_Result make_decoder(GHTTP_WsDeflate * d) {
   return from_gcomp(s);
 }
 
-/**
- * Raise @p touched to what a call that had @p room octets of the piece may have
- * written: @p used of them and @p surplus more, or on an error, when what it
- * reports is not to be relied on, all of them.
- */
-static void touch(size_t * touched, gcomp_status_t s, size_t used,
-    size_t surplus, size_t room) {
-  size_t n = s == GCOMP_OK && room - used > surplus ? used + surplus : room;
-  if (n > *touched) {
-    *touched = n;
-  }
-}
-
 // A message has been compressed to its end.
 static GHTTP_Result finish_message(GHTTP_WsDeflate * d, GHTTP_Result r) {
   if (r == GHTTP_OK && d->enc_reset) {
@@ -450,7 +437,7 @@ static GHTTP_Result compress_through(GHTTP_WsDeflate * d, const void * in,
     gcomp_buffer_t dst = {piece, PIECE, 0};
     size_t before = src.used;
     gcomp_status_t s = gcomp_encoder_update(d->enc, &src, &dst);
-    touch(touched, s, dst.used, 0, PIECE);
+    ghttp_ws_piece_touch(touched, s == GCOMP_OK, dst.used, 0, PIECE);
     if (s != GCOMP_OK) {
       return from_gcomp(s);
     }
@@ -469,7 +456,7 @@ static GHTTP_Result compress_through(GHTTP_WsDeflate * d, const void * in,
   for (;;) {
     gcomp_buffer_t dst = {piece, PIECE, 0};
     gcomp_status_t s = gcomp_encoder_flush(d->enc, &dst, GCOMP_FLUSH_SYNC);
-    touch(touched, s, dst.used, 0, PIECE);
+    ghttp_ws_piece_touch(touched, s == GCOMP_OK, dst.used, 0, PIECE);
     if (s != GCOMP_OK && s != GCOMP_ERR_LIMIT) {
       return from_gcomp(s);
     }
@@ -600,7 +587,8 @@ static GHTTP_Result inflate_through(GHTTP_WsDeflate * d, const uint8_t * in,
     gcomp_buffer_t dst = {piece, want, 0};
     size_t before = src.used;
     gcomp_status_t s = gcomp_decoder_update(d->dec, &src, &dst);
-    touch(touched, s, dst.used, PIECE_SURPLUS, want);
+    ghttp_ws_piece_touch(
+        touched, s == GCOMP_OK, dst.used, PIECE_SURPLUS, want);
     if (s != GCOMP_OK) {
       return from_gcomp(s);
     }
@@ -683,6 +671,8 @@ GHTTP_Result ghttp_ws_inflate_end(GHTTP_WsDeflate * d, GHTTP_Buffer * out) {
     gcomp_buffer_t src = {probe, sizeof(probe), 0};
     gcomp_buffer_t dst = {room, sizeof(room), 0};
     gcomp_status_t s = gcomp_decoder_update(d->dec, &src, &dst);
+    // Data cut off inside a block can have put an octet of itself there.
+    (void)gsec_wipe(room, sizeof(room));
     if (s != GCOMP_OK) {
       return from_gcomp(s) == GHTTP_ERR_OOM ? GHTTP_ERR_OOM : GHTTP_ERR_CORRUPT;
     }

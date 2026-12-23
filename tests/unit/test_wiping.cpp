@@ -39,6 +39,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -125,6 +126,20 @@ struct Secret {
   }
 };
 
+/**
+ * @p N octets of any value, masked: for a secret too short to be told by its
+ * letters from what memory holds by chance.
+ */
+template <size_t N> struct Octets {
+  uint8_t masked[N];
+  Octets() {
+    std::random_device random;
+    for (uint8_t & b : masked) {
+      b = static_cast<uint8_t>(random());
+    }
+  }
+};
+
 /** Octets that may hold the secret in the clear, overwritten at the end. */
 class Clear {
 public:
@@ -153,6 +168,12 @@ public:
   Clear & secret(const Secret & s, size_t n = kSecret) {
     for (size_t i = 0; i < n; i++) {
       octet(s.masked[i % kSecret] ^ kMask);
+    }
+    return *this;
+  }
+  template <size_t N> Clear & secret(const Octets<N> & s, size_t n = N) {
+    for (size_t i = 0; i < n; i++) {
+      octet(s.masked[i] ^ kMask);
     }
     return *this;
   }
@@ -283,18 +304,21 @@ bool run_on(void * stack, size_t size, const Work & work) {
 
 /**
  * Do @p work on a thread and say where the @p n octets at @p masked are left
- * when it has ended. The stack is this function's, so it is still there to
+ * when it has ended (and the @p n that are @p apart octets on, @p times times). The stack is this function's, so it is still there to
  * be searched, and no later call has written over it.
  */
-std::string left_by(const Work & work, const uint8_t * masked, size_t n) {
+std::string left_by(const Work & work, const uint8_t * masked, size_t n,
+    size_t apart = 0, size_t times = 1) {
   constexpr size_t kStack = size_t{1} << 23;
   void * stack = mmap(nullptr, kStack, PROT_READ | PROT_WRITE,
       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (stack == MAP_FAILED) {
     return "no stack";
   }
-  const std::string found =
-      run_on(stack, kStack, work) ? search(masked, n) : "no thread";
+  std::string found = run_on(stack, kStack, work) ? "" : "no thread";
+  for (size_t i = 0; i < times; i++) {
+    found += search(masked + i * apart, n);
+  }
   munmap(stack, kStack);
   return found;
 }
@@ -414,6 +438,23 @@ TEST_F(Wiping, TheSearchFindsWhatIsLeftOnTheStackAndTheHeap) {
   std::free(kept);
 }
 
+TEST_F(Wiping, TheSearchFindsSecretsAsShortAsAWordHolds) {
+  const Octets<8> s;
+  for (size_t n : {size_t{8}, size_t{7}}) {
+    const uint8_t * masked = s.masked + 8 - n;
+    EXPECT_EQ(left_by([] {}, masked, n), "") << "nothing put it there";
+    uint8_t * kept = nullptr;
+    EXPECT_NE(left_by([&] {
+      kept = static_cast<uint8_t *>(std::malloc(8));
+      for (size_t i = 0; i < 8; i++) {
+        kept[i] = s.masked[i] ^ kMask;
+      }
+    }, masked, n), "") << n;
+    g_set(kept, 0, 8);
+    std::free(kept);
+  }
+}
+
 // ---- WebSocket, received -----------------------------------------------------------
 
 TEST_F(Wiping, AMaskedPayloadIsNotLeft) {
@@ -498,6 +539,28 @@ TEST_F(Wiping, WhatWasInflatedIsNotLeft) {
   }
 }
 
+// A match is copied in whole words, so one of nine octets brings the seven that
+// follow them in the window, which are not counted as output. The compressor finds
+// no match at the very first octet of its input, so the secret is not put there.
+TEST_F(Wiping, WhatTheDecompressorWritesPastItsOutputIsNotLeft) {
+  for (size_t n : {40u, 3000u}) {
+    const Octets<16> s;
+    EXPECT_EQ(left_by([&] {
+      Clear message, wire;
+      message.octet('b').secret(s);
+      for (size_t i = 0; i < n; i++) {
+        message.octet('a');
+      }
+      message.secret(s, 9);
+      compressed(message, wire);
+      Ws server(GHTTP_WS_SERVER, true);
+      size_t delivered = 0;
+      EXPECT_EQ(server.feed(wire, wire.size(), &delivered), GHTTP_OK);
+      EXPECT_EQ(delivered, message.size());
+    }, s.masked + 9, 7), "") << n << " [check: wipe-inflate-surplus]";
+  }
+}
+
 TEST_F(Wiping, WhatWasInflatedIsNotLeftWhenAPartOrALimitStopsIt) {
   const Secret s;
   EXPECT_EQ(left_by([&] {
@@ -568,6 +631,31 @@ TEST_F(Wiping, ACompressedMessageSentIsNotLeft) {
     server.output(wire);
     EXPECT_GT(wire.size(), message.size()) << "it was compressed, and shows nothing";
   }, s), "") << "[check: wipe-deflate]";
+}
+
+// The compressor gives most of a long message up as it is taken in, and only
+// the end of it when it is flushed.
+TEST_F(Wiping, ALongCompressedMessageSentIsNotLeft) {
+  for (size_t n : {17000u, 34000u, 66000u}) {
+    std::vector<uint8_t> masked(n);
+    {
+      Clear message;
+      noise(message, n, 7);
+      for (size_t i = 0; i < n; i++) {
+        masked[i] = message.data()[i] ^ kMask;
+      }
+    }
+    EXPECT_EQ(left_by([&] {
+      Clear message, wire;
+      noise(message, n, 7);
+      Ws server(GHTTP_WS_SERVER, true);
+      EXPECT_EQ(ghttp_ws_conn_send_message(server.c, GHTTP_WS_MESSAGE_BINARY,
+                    message.data(), message.size()),
+          GHTTP_OK);
+      server.output(wire);
+      EXPECT_GT(wire.size(), message.size()) << "it was compressed, and shows nothing";
+    }, masked.data(), kSecret, 1000, n / 1000), "") << n << " [check: wipe-deflate-update]";
+  }
 }
 
 TEST_F(Wiping, TheReasonOfACloseSentIsNotLeft) {
@@ -711,6 +799,38 @@ TEST_F(Wiping, AnHttp2MessageIsNotLeftAtEitherEnd) {
     ghttp_h2_conn_destroy(client);
     ghttp_h2_conn_destroy(server);
   }, s), "");
+}
+
+TEST_F(Wiping, AnHttp2PingIsNotLeft) {
+  for (GHTTP_H2Role role : {GHTTP_H2_SERVER, GHTTP_H2_CLIENT}) {
+    const Octets<8> s;
+    EXPECT_EQ(left_by([&] {
+      Clear wire;
+      if (role == GHTTP_H2_SERVER) {
+        wire.text(GHTTP_H2_PREFACE);
+      }
+      wire.octet(0).octet(0).octet(0).octet(GHTTP_H2_SETTINGS);
+      wire.octet(0).octet(0).octet(0).octet(0).octet(0);
+      wire.octet(0).octet(0).octet(8).octet(GHTTP_H2_PING);
+      wire.octet(0).octet(0).octet(0).octet(0).octet(0).secret(s);
+      GHTTP_H2Conn * c = nullptr;
+      ASSERT_EQ(ghttp_h2_conn_create(&kWiping, role, nullptr, &c), GHTTP_OK);
+      size_t off = 0;
+      int pings = 0;
+      GHTTP_H2Event ev;
+      call_deep([&] {
+        do {
+          size_t used = 0;
+          ASSERT_EQ(ghttp_h2_conn_feed(c, wire.data() + off, wire.size() - off, &used, &ev),
+              GHTTP_OK);
+          off += used;
+          pings += ev.type == GHTTP_H2_EVENT_PING;
+        } while (ev.type != GHTTP_H2_EVENT_NEED_MORE);
+      });
+      EXPECT_EQ(pings, 1);
+      ghttp_h2_conn_destroy(c);
+    }, s.masked, sizeof s.masked), "") << role << " [check: wipe-ping]";
+  }
 }
 
 TEST_F(Wiping, AFieldNameLoweredForHttp2IsNotLeft) {
