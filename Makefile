@@ -203,6 +203,30 @@ PKG_CONFIG_LOOKUP_PATH := $(if $(PKG_CONFIG_PATH_ENV),$(PKG_CONFIG_PATH_ENV):)$(
 CXX := g++
 CXXFLAGS := -pedantic-errors -Wall -Wextra -Werror -Wno-error=unused-function -Wfatal-errors -std=c++20 -O1 -g $(EXTRA_CXXFLAGS)
 CC := cc
+# Hardening: a canary in every function with an array on its stack, a probe of
+# each page of a large frame so that none steps over the guard page, a landing
+# pad at every indirect branch's target (x86), and the C library's checked
+# copies where the compiler can size the destination. This library parses what strangers send.
+# The flags are probed rather than assumed, because one that a compiler does not
+# have (-fcf-protection off x86) would break a -Werror build. -U first, because
+# a distribution's compiler may define _FORTIFY_SOURCE already, and a second
+# definition is a diagnostic. It needs optimization to do anything, and a C
+# library may warn when there is none, so a build at -O0 (coverage, a debug
+# build) goes without it. So do the sanitizer trees, whose interceptors a
+# checked copy goes around.
+# check-harden reads all of this back.
+ghttp_flag_ok = $(shell printf 'int ghttp_flag_probe(void);\n' | \
+	$(CC) $(1) -O2 -x c -c -o /dev/null - >/dev/null 2>&1 && printf '%s' '$(1)')
+HARDEN_CFLAGS := $(call ghttp_flag_ok,-fstack-protector-strong) \
+	$(call ghttp_flag_ok,-fstack-clash-protection) \
+	$(call ghttp_flag_ok,-fcf-protection=full)
+HARDEN_OPTIMIZED := $(if $(filter -O0,$(lastword $(filter -O%,$(OPT_CFLAGS) $(EXTRA_CFLAGS)))),,yes)
+ifeq ($(HARDEN_OPTIMIZED),yes)
+HARDEN_CFLAGS += $(or \
+	$(call ghttp_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3), \
+	$(call ghttp_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2))
+endif
+
 # -Wfloat-conversion and -Wstrict-aliasing=1 catch what no sanitizer does: an
 # implicit float-to-integer conversion, and a type-punned store. -fstrict-
 # aliasing is named explicitly because the warning is silent without it and
@@ -210,7 +234,7 @@ CC := cc
 # so check-aliasing asks the compiler (the table of measured precedence is in
 # model's Makefile, from which this one was copied). To build the debug tree
 # against a release prefix: make BUILD=debug CUTIL_PC=ghoti.io-cutil-$(MAJOR_VERSION)
-CFLAGS := -pedantic-errors -Wall -Wextra -Werror -Wfloat-conversion -fstrict-aliasing -Wstrict-aliasing=1 -Wno-error=unused-function -Wfatal-errors -std=c17 $(OPT_CFLAGS) -g $(EXTRA_CFLAGS)
+CFLAGS := -pedantic-errors -Wall -Wextra -Werror -Wfloat-conversion -fstrict-aliasing -Wstrict-aliasing=1 -Wno-error=unused-function -Wfatal-errors -std=c17 $(OPT_CFLAGS) -g $(HARDEN_CFLAGS) $(EXTRA_CFLAGS)
 # Library-specific compile flags (export symbols on Windows, PIC on Linux)
 # GHTTP_BUILD enables DLL export on Windows (checked by GHTTP_API macro)
 # GHTTP_TEST_BUILD enables export of internal functions for testing (checked by GHTTP_INTERNAL_API macro)
@@ -744,36 +768,84 @@ check-aliasing: ## Fail if the strict-aliasing warning is not actually armed
 		printf '\033[0;31mcheck-aliasing: CFLAGS resolves to -Wstrict-aliasing=%s, and only level 1 reports the planted store - 0, 2 and 3 are all silent on it. The level is wrong; the flags are not missing. Note that 3 is also what -Wall implies, so it means either an explicit override later on the command line or ALIASING flags that stopped being passed, and this cannot tell which.\033[0m\n' "$$level" >&2; \
 	fi; \
 	exit 1
-# HARDEN_LDFLAGS, read back from the library: a flag lost from a variable, or
-# one the linker took and did nothing with, looks like one that worked. The
-# control is the same library linked without them, which has to be refused by
-# the same reading, so that this is known to be able to say no.
-HARDEN_CONTROL := $(BUILD_DIR)/harden/control.so
-check-harden: ## Fail if the library does not bind its functions when it is loaded
+# HARDEN_CFLAGS and HARDEN_LDFLAGS, read back: a probe that stops matching, a
+# flag lost from a variable, or one a tool took and did nothing with, all look
+# like flags that worked. Three questions, and each has to be able to say no:
+#
+#   the probe      refuses a flag that does not exist, and accepted something;
+#   the library    has RELRO, BIND_NOW, the canary's failure call and a checked
+#                  copy. The control is one function built with none of them, and
+#                  each has to be found missing there;
+#   the compiler   makes different code of that function when a flag is turned
+#                  off again after LIB_CFLAGS, which is how the two that leave
+#                  nothing to find in a library are seen. The same flags twice
+#                  have to make the same code, or a difference would say nothing.
+HARDEN_DIR := $(BUILD_DIR)/harden
+HARDEN_OFF := -fno-stack-protector \
+	$(if $(call ghttp_flag_ok,-fstack-clash-protection),-fno-stack-clash-protection) \
+	$(if $(call ghttp_flag_ok,-fcf-protection=full),-fcf-protection=none) \
+	$(if $(HARDEN_OPTIMIZED),-U_FORTIFY_SOURCE)
+HARDEN_ALL_MISSING := relro now canary$(if $(HARDEN_OPTIMIZED), checked-copies)
+check-harden: ## Fail if the library was not built and linked with the hardening flags
 check-harden: $(APP_DIR)/$(TARGET)
-ifeq ($(OS_NAME), Linux)
-	@command -v readelf >/dev/null 2>&1 || { printf 'check-harden: readelf is required\n' >&2; exit 1; }
-	@mkdir -p $(dir $(HARDEN_CONTROL))
-	@$(CXX) $(CXXFLAGS) -shared -o $(HARDEN_CONTROL) $(LIBOBJECTS) \
-		$(filter-out $(HARDEN_LDFLAGS),$(LDFLAGS)) -Wl,-z,norelro,-z,lazy $(DEP_LIBS)
-	@hardened() { \
-		dynamic=$$(readelf -dW "$$1") && segments=$$(readelf -lW "$$1") || return 2; \
-		case $$dynamic in *BIND_NOW*) ;; *) return 1 ;; esac; \
-		case $$segments in *GNU_RELRO*) ;; *) return 1 ;; esac; \
-	}; \
-	hardened $(HARDEN_CONTROL); \
-	if [ $$? -ne 1 ]; then \
-		printf '\033[0;31mcheck-harden: a library linked without the flags was not refused, so this certifies nothing\033[0m\n' >&2; \
-		exit 1; \
-	fi; \
-	if ! hardened $(APP_DIR)/$(TARGET); then \
-		printf '\033[0;31mcheck-harden: %s is not linked with full RELRO (-z relro, -z now)\033[0m\n' '$(TARGET)' >&2; \
+	@if [ -n '$(call ghttp_flag_ok,-fghttp-not-a-real-flag)' ]; then \
+		printf 'check-harden: the probe accepted a flag that does not exist, so it certifies nothing\n' >&2; \
 		exit 1; \
 	fi
-	@printf 'check-harden: the library is linked with full RELRO, and one without it is refused\n'
-else
-	@printf 'check-harden: not looked at (it reads ELF; this is $(OS_NAME))\n'
+	@if [ -z '$(strip $(HARDEN_CFLAGS))' ]; then \
+		printf 'check-harden: no hardening flag survived the probe on this platform\n' >&2; \
+		exit 1; \
+	fi
+ifeq ($(OS_NAME), Linux)
+	@command -v readelf >/dev/null 2>&1 || { printf 'check-harden: readelf is required\n' >&2; exit 1; }
+	@mkdir -p $(HARDEN_DIR)
+	@printf '%s\n' \
+		'#include <string.h>' \
+		'void ghttp_harden_probe(char * into, const char * from, size_t n);' \
+		'void ghttp_harden_probe(char * into, const char * from, size_t n) {' \
+		'  char copy[1 << 18];' \
+		'  memcpy(copy, from, n);' \
+		'  memcpy(into, copy, n);' \
+		'}' > $(HARDEN_DIR)/probe.c
+	@$(CC) $(LIB_CFLAGS) $(HARDEN_OFF) -shared -o $(HARDEN_DIR)/control.so $(HARDEN_DIR)/probe.c \
+		$(filter-out $(HARDEN_LDFLAGS),$(LDFLAGS)) -Wl,-z,norelro,-z,lazy
+	@missing() { \
+		dynamic=$$(readelf -dW "$$1") && segments=$$(readelf -lW "$$1") && \
+			symbols=$$(readelf --dyn-syms -W "$$1") || { echo unreadable; return; }; \
+		set --; \
+		case $$segments in *GNU_RELRO*) ;; *) set -- "$$@" relro ;; esac; \
+		case $$dynamic in *BIND_NOW*) ;; *) set -- "$$@" now ;; esac; \
+		case $$symbols in *__stack_chk_fail*) ;; *) set -- "$$@" canary ;; esac; \
+		if [ -n '$(HARDEN_OPTIMIZED)' ]; then \
+			case $$symbols in *_chk@*|*"_chk "*) ;; *) set -- "$$@" checked-copies ;; esac; \
+		fi; \
+		echo "$$*"; \
+	}; \
+	control=$$(missing $(HARDEN_DIR)/control.so); \
+	if [ "$$control" != '$(HARDEN_ALL_MISSING)' ]; then \
+		printf '\033[0;31mcheck-harden: built without any of it, the control was found missing only "%s", so this certifies nothing\033[0m\n' "$$control" >&2; \
+		exit 1; \
+	fi; \
+	library=$$(missing $(APP_DIR)/$(TARGET)); \
+	if [ -n "$$library" ]; then \
+		printf '\033[0;31mcheck-harden: %s is missing: %s\033[0m\n' '$(TARGET)' "$$library" >&2; \
+		exit 1; \
+	fi
+	@code() { $(CC) $(LIB_CFLAGS) $$1 -g0 -S -o - $(HARDEN_DIR)/probe.c; }; \
+	with=$$(code) && again=$$(code) || exit 1; \
+	if [ "$$with" != "$$again" ]; then \
+		printf '\033[0;31mcheck-harden: the same flags made different code, so this certifies nothing\033[0m\n' >&2; \
+		exit 1; \
+	fi; \
+	for off in $(HARDEN_OFF); do \
+		without=$$(code $$off) || exit 1; \
+		if [ "$$with" = "$$without" ]; then \
+			printf '\033[0;31mcheck-harden: %s changes nothing, so what it turns off is not on in LIB_CFLAGS\033[0m\n' "$$off" >&2; \
+			exit 1; \
+		fi; \
+	done
 endif
+	@printf 'check-harden: %s\n' '$(strip $(HARDEN_CFLAGS) $(HARDEN_LDFLAGS))'
 
 check-symbols: ## Fail if any exported symbol lacks the version namespace
 check-symbols: $(APP_DIR)/$(TARGET)
@@ -1043,7 +1115,7 @@ ASAN_DEPFILES := $(ASAN_LIBOBJECTS:.o=.d) \
 ASAN_TARGET := $(BASE_NAME_PREFIX)-asan.$(LIB_EXTENSION)
 ASAN_HTTPLIBRARY := -L $(ASAN_APP_DIR) -l$(SUITE)-$(PROJECT)$(BRANCH)-asan
 
-ASAN_CFLAGS := $(CFLAGS) $(ASAN_UBSAN_FLAGS) -DGHTTP_BUILD -DGHTTP_TEST_BUILD
+ASAN_CFLAGS := $(CFLAGS) -U_FORTIFY_SOURCE $(ASAN_UBSAN_FLAGS) -DGHTTP_BUILD -DGHTTP_TEST_BUILD
 ASAN_CXXFLAGS := $(CXXFLAGS) $(ASAN_UBSAN_FLAGS)
 ASAN_LDFLAGS := $(LDFLAGS) $(ASAN_UBSAN_FLAGS)
 ifeq ($(UNAME_S), Linux)
