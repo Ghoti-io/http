@@ -152,9 +152,10 @@ bool too_long_to_count(const Message & m) {
   return false;
 }
 
-// Returns false for the one head that the writer has to refuse.
-bool write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
-    GHTTP_Buffer * out) {
+// Returns false for the heads that the writer has to refuse. @p connect says the
+// parser was told the response answers a CONNECT.
+bool write_message(GHTTP_ParserKind kind, const Message & m, bool connect,
+    uint32_t seed, GHTTP_Buffer * out) {
   if (kind == GHTTP_PARSE_REQUEST) {
     GHTTP_Request * r = nullptr;
     REQUIRE(ghttp_request_create(nullptr, &r) == GHTTP_OK, "request create");
@@ -173,8 +174,20 @@ bool write_message(GHTTP_ParserKind kind, const Message & m, uint32_t seed,
     REQUIRE(ghttp_response_set_version(r, m.minor) == GHTTP_OK, "version");
     add_fields(ghttp_response_headers(r), m.fields);
     size_t before = ghttp_buffer_size(out);
+    // RFC 9110 section 9.3.6: what a 2xx answer to CONNECT says of a length is
+    // ignored by its reader, so it may be nothing a writer would send.
+    bool ignored = false;
+    if (connect && m.status >= 200 && m.status <= 299) {
+      const GHTTP_Headers * h = ghttp_response_headers_const(r);
+      ignored = ghttp_headers_find(h, "content-length", 0) != GHTTP_HEADERS_NPOS ||
+          ghttp_headers_find(h, "transfer-encoding", 0) != GHTTP_HEADERS_NPOS;
+    }
     GHTTP_Result wrote = ghttp_write_response_head(out, r);
     ghttp_response_destroy(r);
+    if (ignored && wrote != GHTTP_OK) {
+      REQUIRE(ghttp_buffer_size(out) == before, "a refused head left octets");
+      return false;
+    }
     if (m.framing == GHTTP_FRAMING_NONE && too_long_to_count(m)) {
       REQUIRE(wrote == GHTTP_ERR_INVALID && ghttp_buffer_size(out) == before,
           "the writer took a length too large to count");
@@ -236,7 +249,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   GHTTP_Buffer * out = nullptr;
   REQUIRE(ghttp_buffer_create(nullptr, &out) == GHTTP_OK, "buffer");
   for (const Message & m : first.messages) {
-    if (!write_message(kind, m, seed, out)) {
+    if (!write_message(kind, m, method != nullptr && strcmp(method, "CONNECT") == 0,
+            seed, out)) {
       ghttp_buffer_destroy(out);
       return 0;
     }
