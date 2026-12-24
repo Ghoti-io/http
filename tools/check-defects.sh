@@ -1177,8 +1177,8 @@ plant ws-stream-total-from-buffer src/http/ws_conn.c testWs_stream \
 
 plant ws-stream-compressed-unbounded src/http/ws_conn.c testWs_stream \
   'WsStream.ACompressedMessageThatInflatesHugelyIsHeldAPartAtATime @ ws-stream-compressed-unbounded' \
-  'c->stream_n ? (uint64_t)c->stream_n + 1 : 0,' \
-  '0,'
+  'c->msg, c->stream_n ? (uint64_t)c->stream_n + 1 : 0,' \
+  'c->msg, 0,'
 
 plant ws-stream-pending-end-lost src/http/ws_conn.c testWs_stream \
   'WsStream.AFrameThatEndsExactlyWhereAPartDoesIsStillEnded @ ws-stream-pending-end-lost' \
@@ -1857,6 +1857,12 @@ replay_plant fuzz-head-response-given-a-body src/http/parser.c parse \
   'a response to HEAD or CONNECT was given a body' \
   '    bodyless = p->expect_head || (status >= 100 && status <= 199)' \
   '    bodyless = (status >= 100 && status <= 199)'
+# The trailer that ends a compressed message can release more than a part holds.
+replay_plant fuzz-ws-ending-unbounded src/http/ws_conn.c ws-session \
+  'a delivery larger than the cap' \
+  '        c->stream_n ? (uint64_t)c->stream_n + 1 : 0, &more);' \
+  '        0, &more);'
+
 replay_plant fuzz-interim-response-forgets-the-method src/http/parser.c roundtrip \
   'a response to HEAD or CONNECT was given a body' \
   '          || ghttp_response_status(p->response) > 199)) {' \

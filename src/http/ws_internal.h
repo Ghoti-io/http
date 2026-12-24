@@ -168,11 +168,14 @@ GHTTP_Result ghttp_ws_inflate_step(GHTTP_WsDeflate * d, const void * in,
     size_t n, GHTTP_Buffer * out, uint64_t stop, size_t * used, bool * more);
 
 /**
- * End the message: supply the removed trailer and drain the decompressor. If
- * the message ended in a final block the decompressor starts afresh, which
+ * End the message: supply the removed trailer and drain the decompressor,
+ * stopping at @p stop as ghttp_ws_inflate_step() does: the trailer can release
+ * output the data's last octets held back. With @p more set the caller takes
+ * what @p out holds and calls again. If the message ended in a final block the decompressor starts afresh, which
  * ends any context takeover (documentation/permessage-deflate.md).
  */
-GHTTP_Result ghttp_ws_inflate_end(GHTTP_WsDeflate * d, GHTTP_Buffer * out);
+GHTTP_Result ghttp_ws_inflate_end(
+    GHTTP_WsDeflate * d, GHTTP_Buffer * out, uint64_t stop, bool * more);
 
 #ifdef __cplusplus
 }

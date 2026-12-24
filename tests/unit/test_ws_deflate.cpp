@@ -550,7 +550,8 @@ TEST(WsDeflate, TheInflateNeverHoldsMoreThanTheLimitAndOneOctet) {
     ASSERT_EQ(ghttp_ws_deflate_open(nullptr, 0, true, true, limit, 100000000, &d), GHTTP_OK);
     ghttp_ws_inflate_begin(d);
     GHTTP_Result r = ghttp_ws_inflate_update(d, f.payload.data(), f.payload.size(), out);
-    if (r == GHTTP_OK) r = ghttp_ws_inflate_end(d, out);
+    bool more = false;
+    if (r == GHTTP_OK) r = ghttp_ws_inflate_end(d, out, 0, &more);
     EXPECT_EQ(r, GHTTP_ERR_LIMIT) << limit;
     EXPECT_LE(ghttp_buffer_size(out), limit) << limit;
     ghttp_buffer_destroy(out);

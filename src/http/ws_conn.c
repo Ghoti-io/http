@@ -846,13 +846,20 @@ static GHTTP_Result frame_end_tail(GHTTP_WsConn * c, GHTTP_WsEvent * ev) {
   }
   if (c->msg_compressed) {
     size_t before = ghttp_buffer_size(c->msg);
-    GHTTP_Result r = ghttp_ws_inflate_end(c->defl, c->msg);
+    bool more = false;
+    GHTTP_Result r = ghttp_ws_inflate_end(c->defl, c->msg,
+        c->stream_n ? (uint64_t)c->stream_n + 1 : 0, &more);
     if (r != GHTTP_OK) {
       return inflate_failed(c, r);
     }
     r = check_new_text(c, before);
     if (r != GHTTP_OK) {
       return r;
+    }
+    if (more) {
+      // The rest of the ending waits for the next call, as the data's does.
+      c->fe_pending = true;
+      return emit_part(c, ev);
     }
   }
   if (c->msg_opcode == GHTTP_WS_OP_TEXT && !ghttp_ws_utf8_complete(&c->utf8)) {

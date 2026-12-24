@@ -696,18 +696,20 @@ GHTTP_Result ghttp_ws_session_send(GHTTP_WsSession * ws, uint64_t now_ms, int bi
     size_t n = min_size(len - off, ws->quantum);
     int last = off + n == len;
     int fin = last && end;
+    // An empty message may come with no data at all.
+    const uint8_t * at = data == NULL ? NULL : data + off;
     GHTTP_Result r;
     if (!ws->send_open && fin) {
-      r = ghttp_ws_conn_send_message(ws->c, type, data + off, n);
+      r = ghttp_ws_conn_send_message(ws->c, type, at, n);
     } else {
-      r = ghttp_ws_conn_send_fragment(ws->c, type, data + off, n, fin);
+      r = ghttp_ws_conn_send_fragment(ws->c, type, at, n, fin);
     }
     if (r != GHTTP_OK) {
       result = after_send(ws, r);
       break;
     }
     if (!binary && n > 0) {
-      (void)ghttp_ws_utf8_feed(&ws->send_utf8, data + off, n);
+      (void)ghttp_ws_utf8_feed(&ws->send_utf8, at, n);
     }
     ws->send_total += n;
     ws->send_open = !fin;

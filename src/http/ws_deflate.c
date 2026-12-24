@@ -289,6 +289,7 @@ struct GHTTP_WsDeflate {
   bool resuming;  // the last step stopped at its output bound, and its input was already counted
   bool stream_done;  // the decompressor saw a final block
   size_t final_extra;  // zero octets accepted after that block, this message
+  size_t trailer_used;  // of the trailer, what an ending that stopped has fed
   bool limit_is_ratio;  // which limit the last GHTTP_ERR_LIMIT was
 };
 
@@ -509,6 +510,7 @@ void ghttp_ws_inflate_begin(GHTTP_WsDeflate * d) {
   d->resuming = false;
   d->stream_done = false;
   d->final_extra = 0;
+  d->trailer_used = 0;
 }
 
 bool ghttp_ws_inflate_limit_is_ratio(const GHTTP_WsDeflate * d) {
@@ -644,10 +646,16 @@ GHTTP_Result ghttp_ws_inflate_update(
   return inflate_piece(d, in, n, out, 0, &used, &more);
 }
 
-GHTTP_Result ghttp_ws_inflate_end(GHTTP_WsDeflate * d, GHTTP_Buffer * out) {
+GHTTP_Result ghttp_ws_inflate_end(
+    GHTTP_WsDeflate * d, GHTTP_Buffer * out, uint64_t stop, bool * more) {
   size_t used;
-  bool more;
-  GHTTP_Result r = inflate_piece(d, TRAILER, sizeof(TRAILER), out, 0, &used, &more);
+  GHTTP_Result r = inflate_piece(d, TRAILER + d->trailer_used,
+      sizeof(TRAILER) - d->trailer_used, out, stop, &used, more);
+  if (r == GHTTP_OK && *more) {
+    d->trailer_used += used;
+    return r;
+  }
+  d->trailer_used = 0;
   bool final_block = false;
   if (r == GHTTP_ERR_CORRUPT && d->stream_done) {
     // The trailer was not needed: the message's last block was final. That is

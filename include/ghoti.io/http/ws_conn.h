@@ -251,6 +251,11 @@ GHTTP_API void ghttp_ws_conn_set_random(
  * A call that returns a part may not have taken all it was offered; the
  * caller offers the rest again, as it does for any event.
  *
+ * A compressed message that is wrong twice over (its data, or its size, and
+ * its text) is refused for one of the two, and delivery in parts can meet the
+ * other one first than whole delivery does: the decompressor is called at
+ * other points.
+ *
  * Control frames between the frames of a message are reported between its
  * parts as they always are. A Close that arrives inside a message ends the
  * message: the parts already delivered are not retracted and no last part
