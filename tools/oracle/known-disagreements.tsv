@@ -257,3 +257,12 @@ gen:dup-line:content-length@*	h11	incomplete/*	scope	h11 rewrites a repeated Con
 # stream that ends inside such a line. diff.py verifies each of these by
 # completing the stream and requiring this library to refuse it.
 *	*	incomplete/error*	timing	this library is still waiting for the end of a line the reference has already refused
+# A 2xx answer to CONNECT: what it says of a length is ignored (RFC 9110 section 9.3.6).
+gen:cl-add:*@*	*	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:cl-value:*@*	*	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:delete-byte@field-value:content-length	*	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:delete-byte@field-value:transfer-encoding	*	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:replace-byte:*@field-value:content-length	*	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:dup-line:transfer-encoding@*	h11	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:insert-byte:*@field-value:transfer-encoding	h11	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
+gen:replace-byte:*@field-value:transfer-encoding	h11	upgrade/error+count	policy	a 2xx to CONNECT starts a tunnel whatever its Content-Length or Transfer-Encoding says
