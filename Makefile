@@ -1202,11 +1202,14 @@ ASAN_RUNTIME :=
 endif
 
 test-asan: ## Build with ASan+UBSan and run the test suite
+# LD_BIND_NOW: a call bound at its first use has the loader save the processor's vector
+# registers on the stack, with whatever a copy left in them, which the wiping tests
+# find. The released libraries are linked `-z now` and bind nothing late.
 test-asan: $(ASAN_TEST_EXECUTABLES)
 	@for test_exe in $(ASAN_TEST_EXECUTABLES); do \
 		test_name=$$(basename $$test_exe $(EXE_EXTENSION)); \
 		printf "\033[0;30;43m\n### Running %s (ASan+UBSan) ###\033[0m\n\n" "$$test_name"; \
-		LD_PRELOAD="$(ASAN_RUNTIME)$${LD_PRELOAD:+:$$LD_PRELOAD}" \
+		LD_BIND_NOW=1 LD_PRELOAD="$(ASAN_RUNTIME)$${LD_PRELOAD:+:$$LD_PRELOAD}" \
 		LD_LIBRARY_PATH="$(ASAN_APP_DIR):$(LIB_INSTALL_PATH)/$(SUITE)" \
 			$$test_exe --gtest_brief=1 || exit 1; \
 	done

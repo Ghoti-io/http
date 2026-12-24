@@ -263,7 +263,11 @@ struct Rig {
       static_cast<Rig *>(ctx)->reports.push_back({what, detail});
     };
     config.report_ctx = this;
-    if (config.role == GHTTP_WS_CLIENT) {
+    // Read as its bytes: a test puts a role here that C++ may not load as one.
+    int role = 0;
+    static_assert(sizeof role == sizeof config.role, "the role is read as an int");
+    std::memcpy(&role, &config.role, sizeof role);
+    if (role == GHTTP_WS_CLIENT) {
       config.random = counting_random;
       config.random_ctx = &rng;
     }
