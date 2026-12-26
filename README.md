@@ -452,8 +452,9 @@ client got: hello
   `Content-Length` you wrote.
 - **Data can be wiped from memory.** Received data is kept only in memory from the
   allocator you pass, and copies on the stack are overwritten before a call
-  returns. An allocator that clears what it frees therefore leaves none of it
-  behind. The default one does not clear.
+  returns. The default allocator clears what it frees, so nothing of it is left
+  behind once the objects are destroyed. To skip that cost, pass cutil's
+  `gcu_allocator_default()`.
   [`allocator.h`](include/ghoti.io/http/allocator.h) has the details.
 - **Use an object from one thread at a time.**
 

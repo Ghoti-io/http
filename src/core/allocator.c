@@ -29,5 +29,5 @@
 #include <ghoti.io/http/allocator.h>
 
 const GHTTP_Allocator * ghttp_allocator_default(void) {
-  return gcu_allocator_default();
+  return gcu_allocator_wiping();
 }

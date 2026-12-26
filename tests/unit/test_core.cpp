@@ -23,7 +23,7 @@ TEST(Core, EveryResultHasItsOwnString) {
 }
 
 TEST(Core, ResultVocabularyKeepsTheSuiteValues) {
-  // CONVENTIONS.md section 5: 0 is success, and the nine share their order.
+  // 0 is success, and the nine share their order.
   EXPECT_EQ(GHTTP_OK, 0);
   EXPECT_EQ(GHTTP_ERR_IO, 1);
   EXPECT_EQ(GHTTP_ERR_FORMAT, 2);
@@ -73,7 +73,7 @@ TEST(Core, VersionMacrosAgree) {
 }
 
 TEST(Core, DefaultAllocatorIsCutils) {
-  EXPECT_EQ(ghttp_allocator_default(), gcu_allocator_default());
+  EXPECT_EQ(ghttp_allocator_default(), gcu_allocator_wiping());
 }
 
 int main(int argc, char ** argv) {

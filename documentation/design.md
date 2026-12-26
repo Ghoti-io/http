@@ -270,8 +270,8 @@ application knows which of its resets the peer provoked.
 
 ## Nothing received is left outside the allocator
 
-**Need.** An application that must not leave credentials or messages in memory
-gives an allocator that overwrites what it frees. That reaches every block, and
+**Need.** Credentials and messages must not stay in memory. An allocator that
+overwrites what it frees reaches every block, and
 nothing on a thread's stack: the WebSocket codec unmasks through a 512-octet
 piece there and inflates through one of 8 KiB, and the last of each stayed until
 some later call happened to write over it.
@@ -299,6 +299,10 @@ else once a call has returned.
   octets of a PING are copied, and that copy is overwritten when the frame has
   been dealt with.
 - *`gsec_wipe()`* does the overwriting; the compiler cannot remove it.
+- *The default allocator overwrites* (cutil's `gcu_allocator_wiping()`), so an
+  application is covered without asking. It costs a size held before each block,
+  a copy every time a block grows, and a write over each block freed. An
+  application that does not want that passes `gcu_allocator_default()`.
 - *Reused storage is not cleared between messages.* The allocator sees the block
   when it grows, is trimmed or is destroyed, and an application that wants a
   message gone sooner ends the connection. Clearing every buffer on reuse would
